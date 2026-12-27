@@ -87,6 +87,22 @@ DIRECT_INTENT_HINTS = (
 )
 
 
+# Short pure noun phrases outside follow-up windows are usually half-utterances / self-talk (我的谷歌浏览器。).
+# Any action/interaction or question marker vetoes the fragment filter so real commands are never swallowed.
+FRAGMENT_ACTION_SIGNALS = (
+    "打开", "帮我", "给我", "搜", "点", "回到", "返回", "播放", "关闭", "关掉", "讲", "解释", "看", "停",
+    "确认", "取消", "执行", "输入", "写", "滚", "截图", "查", "找", "开", "关", "切", "换", "删", "下载",
+    "复制", "粘贴", "保存", "发送", "回复", "暂停", "继续", "刷新", "放大", "缩小", "下一", "上一", "安装",
+    "登录", "分享", "收藏", "关注", "点赞", "为什么", "怎么", "什么", "吗", "呢", "好", "行", "对", "是", "不", "别", "要", "能",
+)
+FRAGMENT_NOUN_HINTS = (
+    "浏览器", "电脑", "手机", "窗口", "页面", "网页", "应用", "软件", "程序", "视频", "音乐",
+    "文件", "文档", "图片", "照片", "屏幕", "桌面", "图标", "按钮", "链接", "网址", "网站", "首页",
+    "输入框", "搜索框", "键盘", "鼠标", "耳机", "麦克风", "摄像头", "chrome", "safari", "edge", "app",
+)
+FRAGMENT_POSSESSIVE_PREFIXES = ("我的", "这个", "那个", "他的", "她的")
+
+
 def has_wake_word(text: str) -> bool:
     low = text.strip().lower()
     return any(w in low for w in WAKE_WORDS)
@@ -152,6 +168,15 @@ def fast_addressee_screen(
         # Active 15-second follow-up by confirmed owner (e.g. spelling out "盒子的盒、桥梁的桥" right after a search!)
         if in_followup and voiceprint_zone in ("owner", "learning", "uncalibrated", "disabled", "short"):
             return "pass", "连续对话追问/纠错"
+
+    # Non-follow-up short pure noun phrases (<=7 chars after punctuation strip, no action/interaction signal)
+    # such as 我的谷歌浏览器。 are half-utterance fragments -> ignore at L2 with 0 LLM cost.
+    # Never swallow confirmations, stop words, questions, follow-ups, or in-call context.
+    if not in_call and not in_followup and len(cleaned) <= 7:
+        if not any(sig in cleaned for sig in FRAGMENT_ACTION_SIGNALS):
+            looks_noun = cleaned.startswith(FRAGMENT_POSSESSIVE_PREFIXES) or any(n in cleaned for n in FRAGMENT_NOUN_HINTS)
+            if looks_noun:
+                return "ignore", "非追问短名词碎片"
 
     return "llm_judge", "多模态上下文判定"
 

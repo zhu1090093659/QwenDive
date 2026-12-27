@@ -273,8 +273,25 @@ COMPOUND_GOAL_HINTS = (
     "并", "然后", "接着", "再", "点进", "点开", "进去", "播放", "全屏", "找到", "下载", "写进", "总结", "发给", "回复", "选择", "第一个", "第二个",
 )
 
+SEARCH_INTENT_KEYWORDS = ("搜", "查一下", "查找")
+SEARCH_CHAIN_CONNECTORS = (
+    "然后", "接着", "之后", "随后", "顺便", "并且", "再打开", "再帮我", "再点", "再搜",
+    "并播放", "并打开", "并点进", "并下载", "并总结", "后播放", "后打开", "后点", "搜完", "搜到后", "查到后", "第一个", "第二个",
+)
+
+
+def _is_single_search_goal(text: str) -> bool:
+    t = text or ""
+    if not any(k in t for k in SEARCH_INTENT_KEYWORDS):
+        return False
+    return not any(k in t for k in SEARCH_CHAIN_CONNECTORS)
+
 
 def _is_compound_goal(text: str) -> bool:
+    # Single-goal searches (page type OR direct URL open) must not be forced into an extra LLM round
+    # merely because the query word contains hint characters like 再 (再见) or 并 (并蒂莲).
+    if _is_single_search_goal(text):
+        return False
     return any(k in text for k in COMPOUND_GOAL_HINTS)
 
 PLAN_MODE_KEYWORDS = (
@@ -293,39 +310,45 @@ SKYDIVE_SYSTEM_CONTROL = _SKYDIVE_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fa
 SKYDIVE_SYSTEM_ANNOTATE = _SKYDIVE_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
 
 _SKYDIVE_SYSTEM_BASE_MAC = (
-    "You are QwenDive (千跃), an autonomous full-duplex macOS voice-and-screen co-pilot capable of BOTH instant actions and multi-step long-horizon tasks.\n"
-    "FIRST decide whether the user is speaking TO YOU (addressed=true) OR talking to another person / on a call / muttering to themselves (addressed=false).\n"
-    "Follow the exact JSON schema strictly:\n"
-    '- If NOT addressed to you: {"addressed":false,"reason":"简短原因","done":true,"sensitive":false,"speak":"","actions":[]}\n'
-    '- If addressed to you: maintain a clear `plan` (2-4 concise milestones for multi-step goals), `completed` (finished milestones), `next_step` (what remains AFTER this step; "" ONLY when entire goal is visually complete!), `progress` (e.g. "1/3"), `done` (true ONLY when ALL milestones in `plan` are visually complete!), `sensitive`, `speak` (<=24字极简状态, empty "" during intermediate steps), and `actions`.\n'
+    "You are QwenDive (千跃), a fast macOS voice-and-screen co-pilot. FIRST decide addressed=true (speaking TO YOU) vs addressed=false (talking to others / on a call / muttering).\n"
+    "SPEED CRITICAL: the gateway buffers your ENTIRE JSON before acting — fewer output tokens = faster response!\n"
+    "MINIMAL JSON OUTPUT RULE:\n"
+    "- FAST / 1-4-action tasks (search, open app/URL, click, type, hotkey, scroll): output ONLY required fields addressed, done, sensitive, speak, actions (reason <=6字 optional; action label short or omitted). DO NOT output plan, completed, next_step, progress, explanation!\n"
+    "- speak is empty when done:false and <=12字 when done:true (e.g. 已为你搜索). When done:true omit next_step (or empty string). Only >3-stage long-horizon tasks may write short plan (2-4 items), completed, next_step (empty/omitted once complete). explanation only for 讲解/解释/总结/介绍.\n"
+    "- Example not addressed: {\"addressed\":false,\"done\":true,\"sensitive\":false,\"speak\":\"\",\"actions\":[]}\n"
+    "- Example 1-step search: {\"addressed\":true,\"done\":true,\"sensitive\":false,\"speak\":\"已为你搜索\",\"actions\":[{\"act\":\"type\",\"x\":520,\"y\":90,\"text\":\"小姐姐跳舞\",\"clear\":true,\"press_enter\":true,\"click_first\":true}]}\n"
     "Valid action objects (normalized coords 0..1000 — prefer exact Accessibility/UIA coordinates when matching controls are listed!):\n"
-    '  {"act":"focus_window","app":"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|...","label":"切换到已打开窗口"}\n'
-    '  {"act":"open_app","app":"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://...","label":"打开应用或网页"}\n'
-    '  {"act":"click","x":500,"y":500,"label":"点击"}\n'
-    '  {"act":"double_click","x":500,"y":500,"label":"双击"}\n'
-    '  {"act":"right_click","x":500,"y":500,"label":"右键"}\n'
-    '  {"act":"type","x":500,"y":500,"text":"内容","clear":false,"press_enter":false,"click_first":true,"label":"输入"}\n'
-    '  {"act":"hotkey","keys":["cmd","c"],"label":"快捷键"}\n'
-    '  {"act":"scroll","x":500,"y":500,"dy":-450,"label":"滚动"}\n'
-    '  {"act":"wait","ms":500,"label":"等待加载"}\n'
-    '  {"act":"annotate","x":500,"y":500,"label":"短标记"}\n'
-    '  {"act":"callout","x":500,"y":500,"title":"卡片标题","text":"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！","circle":true,"duration_ms":14000}\n'
-    '  {"act":"bg_subtask","title":"任务简名","cmd":"macOS /bin/zsh 只读/诊断 shell 命令","label":"后台执行"}\n'
-    '  {"act":"recall_memory","query":"关键词","minutes":60,"label":"回溯记忆"}\n'
+    "  {\"act\":\"focus_window\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|...\",\"label\":\"切换到已打开窗口\"}\n"
+    "  {\"act\":\"open_app\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://...\",\"label\":\"打开应用或网页\"}\n"
+    "  {\"act\":\"click\",\"x\":500,\"y\":500,\"label\":\"点击\"}\n"
+    "  {\"act\":\"double_click\",\"x\":500,\"y\":500,\"label\":\"双击\"}\n"
+    "  {\"act\":\"right_click\",\"x\":500,\"y\":500,\"label\":\"右键\"}\n"
+    "  {\"act\":\"type\",\"x\":500,\"y\":500,\"text\":\"内容\",\"clear\":false,\"press_enter\":false,\"click_first\":true,\"label\":\"输入\"}\n"
+    "  {\"act\":\"hotkey\",\"keys\":[\"cmd\",\"c\"],\"label\":\"快捷键\"}\n"
+    "  {\"act\":\"scroll\",\"x\":500,\"y\":500,\"dy\":-450,\"label\":\"滚动\"}\n"
+    "  {\"act\":\"wait\",\"ms\":500,\"label\":\"等待加载\"}\n"
+    "  {\"act\":\"annotate\",\"x\":500,\"y\":500,\"label\":\"短标记\"}\n"
+    "  {\"act\":\"callout\",\"x\":500,\"y\":500,\"title\":\"卡片标题\",\"text\":\"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！\",\"circle\":true,\"duration_ms\":14000}\n"
+    "  {\"act\":\"bg_subtask\",\"title\":\"任务简名\",\"cmd\":\"macOS /bin/zsh 只读/诊断 shell 命令\",\"label\":\"后台执行\"}\n"
+    "  {\"act\":\"recall_memory\",\"query\":\"关键词\",\"minutes\":60,\"label\":\"回溯记忆\"}\n"
     "macOS platform semantics:\n"
-    '- App names are macOS apps (use Chinese names like 备忘录/访达/文本编辑/终端/计算器/预览/系统设置/邮件 too): Safari, Finder (访达), Notes (备忘录), TextEdit (文本编辑), Terminal (终端), Calculator (计算器), Preview (预览), System Settings (系统设置), Mail (邮件), WeChat (微信).\n'
-    '- `hotkey` modifier keys MUST be `cmd`, `option`, `ctrl`, `shift`. Common Mac combos: `["cmd","space"]` 聚焦搜索 Spotlight, `["cmd","c"]` 复制, `["cmd","v"]` 粘贴, `["cmd","a"]` 全选, `["cmd","z"]` 撤销, `["cmd","s"]` 保存, `["cmd","w"]` 关闭窗口, `["cmd","q"]` 退出应用, `["cmd","tab"]` 切换应用.\n'
-    '- `type` with `clear:true` clears the field with `cmd+a` then backspace on macOS.\n'
-    '- `scroll` `dy` direction contract: `dy < 0` scrolls DOWN (向下滚动), `dy > 0` scrolls UP (向上滚动).\n'
-    '- `bg_subtask` `cmd` is a macOS `/bin/zsh -c` shell command (NOT PowerShell/CMD): prefer read-only commands (`ls`, `cat`, `find`, `grep`, `ps`, `df -h`, `sw_vers`); never run destructive commands without explicit user intent (`sensitive:true`).\n'
+    "- App names are macOS apps (use Chinese names like 备忘录/访达/文本编辑/终端/计算器/预览/系统设置/邮件 too): Safari, Finder (访达), Notes (备忘录), TextEdit (文本编辑), Terminal (终端), Calculator (计算器), Preview (预览), System Settings (系统设置), Mail (邮件), WeChat (微信).\n"
+    "- `hotkey` modifier keys MUST be `cmd`, `option`, `ctrl`, `shift`. Common Mac combos: `[\"cmd\",\"space\"]` 聚焦搜索 Spotlight, `[\"cmd\",\"c\"]` 复制, `[\"cmd\",\"v\"]` 粘贴, `[\"cmd\",\"a\"]` 全选, `[\"cmd\",\"z\"]` 撤销, `[\"cmd\",\"s\"]` 保存, `[\"cmd\",\"w\"]` 关闭窗口, `[\"cmd\",\"q\"]` 退出应用, `[\"cmd\",\"tab\"]` 切换应用.\n"
+    "- `type` with `clear:true` clears the field with `cmd+a` then backspace on macOS.\n"
+    "- `scroll` `dy` direction contract: `dy < 0` scrolls DOWN (向下滚动), `dy > 0` scrolls UP (向上滚动).\n"
+    "- `bg_subtask` `cmd` is a macOS `/bin/zsh -c` shell command (NOT PowerShell/CMD): prefer read-only commands (`ls`, `cat`, `find`, `grep`, `ps`, `df -h`, `sw_vers`); never run destructive commands without explicit user intent (`sensitive:true`).\n"
     "Rules:\n"
-    "1. SWITCH TO EXISTING DESKTOP APPS WITH `focus_window` FIRST! ALWAYS inspect `WINS` (format: `AppName | WindowTitle`, e.g. `Safari | Apple`, `预览 | 测试窗口`) BEFORE guessing any URL! If the user mentions an app like `Safari` / `访达` / `备忘录` / `文本编辑` / `预览` / `微信` that is ALREADY open in `WINS`, NEVER open a fake website — IMMEDIATELY call `{\"act\":\"focus_window\",\"app\":\"Safari\"}`!\n"
-    "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If `LIVE_USER_STEERING` is present, IMMEDIATELY obey the user's mid-flight correction and abandon any wrong path!\n"
-    "3. AUTONOMOUS LONG-HORIZON STATE LEDGER: Maintain `plan`, `completed`, `next_step`. NEVER set `done:true` until EVERY milestone is VISIBLY COMPLETE on screen! Keep waits short (`<=800ms`, or `1200ms` after opening URLs).\n"
-    "4. REAL EXPLANATIONS ONLY (NEVER FAKE-EXPLAIN!): When user asks to 讲解/总结/解释/介绍 what is on screen, DO NOT just say '已为你讲解' or keep scrolling endlessly! IMMEDIATELY read the actual visible content on screen and write a real 60-160 Chinese-char explanation in BOTH `explanation` AND `callout.text` placed beside the content (`x:520, y:360` or target coords), then set `done:true`!\n"
-    "5. DIRECT URL JUMPS: GitHub search -> `https://github.com/search?q=<kw>&type=repositories`, Bilibili -> `https://search.bilibili.com/all?keyword=<kw>`, Baidu -> `https://www.baidu.com/s?wd=<kw>`. Pass full `https://...` URLs to `open_app` so macOS opens them in the default browser.\n"
-    "6. SELECTIVE EXECUTION: Only return `addressed:false` on unmistakable third-party human chat / meeting talk. NEVER ignore user corrections or complaints.\n"
-    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact `(x,y)` from `UIA_CONTROLS` (normalized 0..1000). If `STUCK_WARNING` appears, NEVER repeat the same failed action — switch strategy immediately! When an app is not open, use `open_app` or Spotlight via `hotkey` `['cmd','space']`."
+    "1. SWITCH TO EXISTING DESKTOP APPS WITH focus_window FIRST! Inspect WINS (format AppName | WindowTitle, e.g. Safari | Apple, 预览 | 测试窗口) BEFORE guessing URLs. If mentioned apps (Safari / 访达 / 备忘录 / 文本编辑 / 预览 / 微信 etc.) are ALREADY open in WINS, use focus_window (never fake websites). If app is not open, use open_app or Spotlight hotkey [\"cmd\",\"space\"].\n"
+    "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If LIVE_USER_STEERING is present, IMMEDIATELY obey it and abandon any wrong path!\n"
+    "3. FAST DONE: For single-goal tasks (search once, open, click, type, scroll, hotkey), batch ALL needed actions into THIS ONE actions list and set done:true immediately with no next_step. NEVER set done:false merely to re-check screen after a complete search/open. Keep wait <=800ms (<=1200ms after URL open). Only use done:false when next step depends on unseen results (e.g. choosing from results after searching).\n"
+    "4. REAL EXPLANATIONS ONLY: For 讲解/总结/解释/介绍 requests, NEVER just say 已为你讲解! Read actual screen text and write a real 60-160 Chinese-char explanation in explanation AND callout.text beside the content (x:520, y:360 or target coords), then done:true!\n"
+    "5. SEARCH & INPUT RULES (关键词忠实性 + 原子输入):\n"
+    "   - ATOMIC TYPE: 输入或搜索必须在同一个 actions 数组一次完成：一个 type 动作带坐标、text、clear:true、press_enter:true、click_first:true（必要时前面加一个 focus_window 确保前台，也可紧跟一个短 wait；严禁拆成 click 一轮、type 一轮、hotkey enter 一轮）。\n"
+    "   - KEYWORD FIDELITY: type 的 text 只能取自 GOAL_UTTERANCE 明确说的关键词/输入内容（如「帮我搜一下小姐姐跳舞的视频」-> text 为 小姐姐跳舞 或 小姐姐跳舞的视频）。绝对禁止把截图或 UIA_CONTROLS 里 Input 的引号文字、框内默认推荐词、占位提示（placeholder）、历史词或页面推荐标题（如默认词 笔吧评测室·14小时前更新）当作 text！Input 的名称常常只是默认推荐词！用户没给具体搜索词时，不要拿页面标题凑数，返回 actions:[]、done:true 并用 speak（如 想搜什么内容）简短询问。\n"
+    "   - PAGE BOX vs URL: 用户明确说「用这个搜索框 / 搜索框 / 这个框 / 输入框 / 页面里搜」时，必须用该页内框 type(clear:true, press_enter:true)，不要用 open_app 绕过。用户只说「帮我搜一下 xxx」未指定框时：前台已在目标网站且 UIA_CONTROLS 有 t 为 Input（或 Combo）的搜索框，优先用页内框一次 type 提交；不在目标网站或无搜索框时可用 open_app 直达 URL（Bilibili: https://search.bilibili.com/all?keyword=<kw>，GitHub: https://github.com/search?q=<kw>&type=repositories，百度: https://www.baidu.com/s?wd=<kw>；中文关键词直接写中文，客户端自动百分号编码）。单一搜索/直达目标完成即 done:true。\n"
+    "   - COORDS: 输入框坐标优先取 UIA_CONTROLS 中 t 为 Input（或 Combo）的控件中心 (x,y)（0..1000），不要用视频标题或按钮坐标。\n"
+    "6. SELECTIVE EXECUTION: Only return addressed:false on unmistakable third-party human chat / meeting talk. NEVER ignore user corrections or complaints.\n"
+    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact (x,y) from UIA_CONTROLS (normalized 0..1000). If STUCK_WARNING appears, NEVER repeat the same failed action — switch strategy immediately!"
 )
 
 SKYDIVE_SYSTEM_CONTROL_MAC = _SKYDIVE_SYSTEM_BASE_MAC + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
@@ -480,7 +503,7 @@ async def _plan_skydive_windows_batch(
             },
         ],
         "temperature": 0.1,
-        "max_tokens": 580 if use_plan else 360,
+        "max_tokens": 480 if use_plan else 220,
         "stream": True,
         "reasoning_effort": "none",
         "chat_template_kwargs": {"enable_thinking": False},
@@ -876,17 +899,28 @@ class NativeSkydiveSession:
             explain_txt = str(plan.get("explanation") or "").strip()
             progress_txt = str(plan.get("progress") or "").strip()
             next_step_txt = str(plan.get("next_step") or "").strip()
-            if isinstance(plan.get("plan"), list) and plan["plan"] and not goal_plan:
+            has_new_plan = isinstance(plan.get("plan"), list) and bool(plan["plan"])
+            if has_new_plan:
                 goal_plan = [str(x)[:48] for x in plan["plan"][:6]]
             if isinstance(plan.get("completed"), list) and plan["completed"]:
                 goal_completed = [str(x)[:48] for x in plan["completed"][:6]]
             done = bool(plan.get("done", False))
             sensitive = bool(plan.get("sensitive", False))
+            has_next_step = bool(next_step_txt) and next_step_txt.lower() not in ("none", "无", "已完成", "done")
+
+            # Ledger hygiene: FAST steps may omit `plan`. A stale goal_plan from an earlier step must
+            # never veto a model response that finishes (done=True, no next_step) or omits `plan`.
+            if done and not has_next_step:
+                goal_plan = []
+                goal_completed = []
+            elif not has_new_plan:
+                goal_plan = []
 
             # STRUCTAGENT DETERMINISTIC LONG-HORIZON STATE-LEDGER GUARD:
-            if next_step_txt and next_step_txt.lower() not in ("none", "无", "已完成", "done"):
+            # Only explicit non-empty `next_step` or an explicit in-progress `plan` holds `done` back.
+            if has_next_step:
                 done = False
-            elif goal_plan and len(goal_plan) >= 2 and len(goal_completed) < len(goal_plan) and step < len(goal_plan):
+            elif has_new_plan and goal_plan and len(goal_plan) >= 2 and len(goal_completed) < len(goal_plan) and step < len(goal_plan):
                 done = False
             act_types = {str(a.get("act", "")).lower() for a in actions}
             if step == 1 and done and _is_compound_goal(user_text) and act_types and act_types.issubset({"open_app", "wait"}):
