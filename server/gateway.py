@@ -36,22 +36,48 @@ if __package__:
     from .duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, is_noise_utterance
     from .voice_pipeline import (
         DualStreamingTTS,
+        PURE_FILLER_EXACT,
         SenseVoiceASR,
         SileroStreamVAD,
         fast_addressee_screen,
         has_early_preempt,
         is_in_call_app,
     )
+    from .jev_router import (
+        JevRouter,
+        action_display_label,
+        build_search_url,
+        close_jev_router,
+        extract_search_keyword,
+        get_jev_router,
+        has_page_input,
+        is_explicit_page_box_request,
+        match_direct_open_app,
+        sanitize_actions,
+    )
 else:
     from approval import contains_sensitive_command, voice_decision
     from duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, is_noise_utterance
     from voice_pipeline import (
         DualStreamingTTS,
+        PURE_FILLER_EXACT,
         SenseVoiceASR,
         SileroStreamVAD,
         fast_addressee_screen,
         has_early_preempt,
         is_in_call_app,
+    )
+    from jev_router import (
+        JevRouter,
+        action_display_label,
+        build_search_url,
+        close_jev_router,
+        extract_search_keyword,
+        get_jev_router,
+        has_page_input,
+        is_explicit_page_box_request,
+        match_direct_open_app,
+        sanitize_actions,
     )
 
 SYSTEM2_VLLM_URL = os.environ.get("QWENDIVE_VLLM_URL", "http://127.0.0.1:8145/v1").rstrip("/")
@@ -141,14 +167,36 @@ def _ensure_voice_models() -> tuple[SenseVoiceASR | None, DualStreamingTTS | Non
     return _asr, _tts
 
 
+_BG_TASKS: set[asyncio.Task] = set()
+
+
+def _get_jev_router() -> JevRouter | None:
+    return get_jev_router()
+
+
+def _safe_int(v: Any, default: int = 500) -> int:
+    try:
+        if isinstance(v, bool):
+            return default
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
     await asyncio.to_thread(_ensure_voice_models)
+    router = _get_jev_router()
+    if router is not None:
+        t = asyncio.create_task(asyncio.to_thread(router.warmup))
+        _BG_TASKS.add(t)
+        t.add_done_callback(_BG_TASKS.discard)
 
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
     await _http.aclose()
+    await asyncio.to_thread(close_jev_router)
 
 
 def _extract_json_object(raw: str) -> dict[str, Any] | None:
@@ -319,19 +367,19 @@ _SKYDIVE_SYSTEM_BASE_MAC = (
     "- FAST / 1-4-action tasks (search, open app/URL, click, type, hotkey, scroll): output ONLY required fields addressed, done, sensitive, speak, actions (reason <=6字 optional; action label short or omitted). DO NOT output plan, completed, next_step, progress, explanation!\n"
     "- speak is empty when done:false and <=12字 when done:true (e.g. 已为你搜索). When done:true omit next_step (or empty string). Only >3-stage long-horizon tasks may write short plan (2-4 items), completed, next_step (empty/omitted once complete). explanation only for 讲解/解释/总结/介绍.\n"
     "- Example not addressed: {\"addressed\":false,\"done\":true,\"sensitive\":false,\"speak\":\"\",\"actions\":[]}\n"
-    "- Example 1-step search: {\"addressed\":true,\"done\":true,\"sensitive\":false,\"speak\":\"已为你搜索\",\"actions\":[{\"act\":\"type\",\"x\":520,\"y\":90,\"text\":\"小姐姐跳舞\",\"clear\":true,\"press_enter\":true,\"click_first\":true}]}\n"
-    "Valid action objects (normalized coords 0..1000 — prefer exact Accessibility/UIA coordinates when matching controls are listed!):\n"
+    "- Type structure (x,y 必须填目标控件真实整数坐标，示例故意省略坐标字段以免照抄): {\"act\":\"type\",\"text\":\"关键词\",\"clear\":true,\"press_enter\":true,\"click_first\":true}\n"
+    "Valid action objects (坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字！下列 click/double_click/right_click/type/scroll/annotate/callout 调用时都必须自行补上真实整数 x 和 y):\n"
     "  {\"act\":\"focus_window\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|...\",\"label\":\"切换到已打开窗口\"}\n"
     "  {\"act\":\"open_app\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://...\",\"label\":\"打开应用或网页\"}\n"
-    "  {\"act\":\"click\",\"x\":500,\"y\":500,\"label\":\"点击\"}\n"
-    "  {\"act\":\"double_click\",\"x\":500,\"y\":500,\"label\":\"双击\"}\n"
-    "  {\"act\":\"right_click\",\"x\":500,\"y\":500,\"label\":\"右键\"}\n"
-    "  {\"act\":\"type\",\"x\":500,\"y\":500,\"text\":\"内容\",\"clear\":false,\"press_enter\":false,\"click_first\":true,\"label\":\"输入\"}\n"
+    "  {\"act\":\"click\",\"label\":\"点击\"}\n"
+    "  {\"act\":\"double_click\",\"label\":\"双击\"}\n"
+    "  {\"act\":\"right_click\",\"label\":\"右键\"}\n"
+    "  {\"act\":\"type\",\"text\":\"内容\",\"clear\":false,\"press_enter\":false,\"click_first\":true,\"label\":\"输入\"}\n"
     "  {\"act\":\"hotkey\",\"keys\":[\"cmd\",\"c\"],\"label\":\"快捷键\"}\n"
-    "  {\"act\":\"scroll\",\"x\":500,\"y\":500,\"dy\":-450,\"label\":\"滚动\"}\n"
+    "  {\"act\":\"scroll\",\"dy\":-450,\"label\":\"滚动\"}\n"
     "  {\"act\":\"wait\",\"ms\":500,\"label\":\"等待加载\"}\n"
-    "  {\"act\":\"annotate\",\"x\":500,\"y\":500,\"label\":\"短标记\"}\n"
-    "  {\"act\":\"callout\",\"x\":500,\"y\":500,\"title\":\"卡片标题\",\"text\":\"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！\",\"circle\":true,\"duration_ms\":14000}\n"
+    "  {\"act\":\"annotate\",\"label\":\"短标记\"}\n"
+    "  {\"act\":\"callout\",\"title\":\"卡片标题\",\"text\":\"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！\",\"circle\":true,\"duration_ms\":14000}\n"
     "  {\"act\":\"bg_subtask\",\"title\":\"任务简名\",\"cmd\":\"macOS /bin/zsh 只读/诊断 shell 命令\",\"label\":\"后台执行\"}\n"
     "  {\"act\":\"recall_memory\",\"query\":\"关键词\",\"minutes\":60,\"label\":\"回溯记忆\"}\n"
     "macOS platform semantics:\n"
@@ -341,16 +389,16 @@ _SKYDIVE_SYSTEM_BASE_MAC = (
     "- `scroll` `dy` direction contract: `dy < 0` scrolls DOWN (向下滚动), `dy > 0` scrolls UP (向上滚动).\n"
     "- `bg_subtask` `cmd` is a macOS `/bin/zsh -c` shell command (NOT PowerShell/CMD): prefer read-only commands (`ls`, `cat`, `find`, `grep`, `ps`, `df -h`, `sw_vers`); never run destructive commands without explicit user intent (`sensitive:true`).\n"
     "Rules:\n"
-    "1. SWITCH TO EXISTING DESKTOP APPS WITH focus_window FIRST! Inspect WINS (format AppName | WindowTitle, e.g. Safari | Apple, 预览 | 测试窗口) BEFORE guessing URLs. If mentioned apps (Safari / 访达 / 备忘录 / 文本编辑 / 预览 / 微信 etc.) are ALREADY open in WINS, use focus_window (never fake websites). If app is not open, use open_app or Spotlight hotkey [\"cmd\",\"space\"].\n"
+    "1. SWITCH TO EXISTING DESKTOP APPS WITH focus_window FIRST! Inspect WINS (format AppName | WindowTitle, e.g. Safari | Apple, 预览 | 测试窗口) BEFORE guessing URLs. If mentioned apps (Safari / 访达 / 备忘录 / 文本编辑 / 预览 / 微信 etc.) are ALREADY open in WINS, use focus_window (never fake websites). If app is not open, use open_app or Spotlight hotkey [\"cmd\",\"space\"]. If user only says 「打开」/「帮我打开」 with NO specific app/file/window target, do NOT guess a random window — return actions:[] and ask briefly via speak (如 想打开什么？).\n"
     "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If LIVE_USER_STEERING is present, IMMEDIATELY obey it and abandon any wrong path!\n"
     "3. FAST DONE: For single-goal tasks (search once, open, click, type, scroll, hotkey), batch ALL needed actions into THIS ONE actions list and set done:true immediately with no next_step. NEVER set done:false merely to re-check screen after a complete search/open. Keep wait <=800ms (<=1200ms after URL open). Only use done:false when next step depends on unseen results (e.g. choosing from results after searching).\n"
-    "4. REAL EXPLANATIONS ONLY: For 讲解/总结/解释/介绍 requests, NEVER just say 已为你讲解! Read actual screen text and write a real 60-160 Chinese-char explanation in explanation AND callout.text beside the content (x:520, y:360 or target coords), then done:true!\n"
+    "4. REAL EXPLANATIONS ONLY: For 讲解/总结/解释/介绍 requests, NEVER just say 已为你讲解! Read actual screen text and write a real 60-160 Chinese-char explanation in explanation AND callout.text beside the content (坐标取被讲解内容旁的真实 0..1000 归一化整数 x,y), then done:true!\n"
     "5. SEARCH & INPUT RULES (关键词忠实性 + 原子输入):\n"
     "   - ATOMIC TYPE: 输入或搜索必须在同一个 actions 数组一次完成：一个 type 动作带坐标、text、clear:true、press_enter:true、click_first:true（必要时前面加一个 focus_window 确保前台，也可紧跟一个短 wait；严禁拆成 click 一轮、type 一轮、hotkey enter 一轮）。\n"
-    "   - KEYWORD FIDELITY: type 的 text 只能取自 GOAL_UTTERANCE 明确说的关键词/输入内容（如「帮我搜一下小姐姐跳舞的视频」-> text 为 小姐姐跳舞 或 小姐姐跳舞的视频）。绝对禁止把截图或 UIA_CONTROLS 里 Input 的引号文字、框内默认推荐词、占位提示（placeholder）、历史词或页面推荐标题（如默认词 笔吧评测室·14小时前更新）当作 text！Input 的名称常常只是默认推荐词！用户没给具体搜索词时，不要拿页面标题凑数，返回 actions:[]、done:true 并用 speak（如 想搜什么内容）简短询问。\n"
+    "   - KEYWORD FIDELITY (仅限搜索关键词): 当任务是「搜索/查找 xxx」时，搜索 type 的 text 必须取自 GOAL_UTTERANCE 明确说的搜索关键词（如「帮我搜一下小姐姐跳舞的视频」-> text 为 小姐姐跳舞 或 小姐姐跳舞的视频），绝对禁止把截图或 UIA_CONTROLS 里 Input 的框内默认推荐词、占位提示（placeholder）或页面标题（如默认词 笔吧评测室·14小时前更新）当作搜索词！Input 名称常只是默认推荐词！用户要搜索但没给搜索词时才返回 actions:[] 并用 speak 问「想搜什么」。但「帮我回复一下他/帮我回消息/写一段评论/填表」等代写输入任务，GOAL_UTTERANCE 本来就不会给逐字内容——必须由你根据当前屏幕聊天/页面上下文代拟简短得体的内容，放进 type.text 一次完成输入，严禁因为用户没给原文就反复 click 而不 type！\n"
     "   - PAGE BOX vs URL: 用户明确说「用这个搜索框 / 搜索框 / 这个框 / 输入框 / 页面里搜」时，必须用该页内框 type(clear:true, press_enter:true)，不要用 open_app 绕过。用户只说「帮我搜一下 xxx」未指定框时：前台已在目标网站且 UIA_CONTROLS 有 t 为 Input（或 Combo）的搜索框，优先用页内框一次 type 提交；不在目标网站或无搜索框时可用 open_app 直达 URL（Bilibili: https://search.bilibili.com/all?keyword=<kw>，GitHub: https://github.com/search?q=<kw>&type=repositories，百度: https://www.baidu.com/s?wd=<kw>；中文关键词直接写中文，客户端自动百分号编码）。单一搜索/直达目标完成即 done:true。\n"
-    "   - COORDS: 输入框坐标优先取 UIA_CONTROLS 中 t 为 Input（或 Combo）的控件中心 (x,y)（0..1000），不要用视频标题或按钮坐标。\n"
-    "6. SELECTIVE EXECUTION: Only return addressed:false on unmistakable third-party human chat / meeting talk. NEVER ignore user corrections or complaints.\n"
+    "   - COORDS: 坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字。输入框坐标优先取 UIA_CONTROLS 中 t 为 Input（或 Combo）的页内控件中心 (x,y)，不要用视频标题或按钮坐标；n 含「浏览器地址栏」或 y 小于 75 的顶部地址栏/书签栏控件不是页内搜索框，除非用户明确要求用地址栏，否则严禁往顶部栏 type。\n"
+    "6. SELECTIVE EXECUTION & COMPLAINT SAFETY: Only return addressed:false on unmistakable third-party human chat / meeting talk. 纯情绪抱怨或未带明确动作的疑问（如「你没成功啊」「你在干什么」）应设 addressed:true、actions:[]、done:true 并用 speak 简短追问下一步（如 想让我搜什么或点哪里），严禁点击或打字回应抱怨，更严禁把抱怨句子当 text 输入框内容。用户表达停止/退下意图（如「退下吧不用你了」「算了不用了」）时设 addressed:true、actions:[]、done:true 并用 speak 简短回应（如 好的），严禁执行 cmd+w 关闭窗口或标签！\n"
     "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact (x,y) from UIA_CONTROLS (normalized 0..1000). If STUCK_WARNING appears, NEVER repeat the same failed action — switch strategy immediately!"
 )
 
@@ -374,12 +422,19 @@ def _normalize_actions(raw_actions: Any) -> list[dict[str, Any]]:
                 a = dict(item)
                 val = a.pop(k)
                 a["act"] = k
-                if k == "open_app" and isinstance(val, str):
+                if isinstance(val, dict):
+                    for dk, dv in val.items():
+                        a.setdefault(dk, dv)
+                elif k == "open_app" and isinstance(val, str):
                     a.setdefault("app", val)
+                elif k == "type" and isinstance(val, str):
+                    a.setdefault("text", val)
                 elif k == "wait" and isinstance(val, (int, float)):
                     a.setdefault("ms", int(val))
                 elif k == "hotkey" and isinstance(val, list):
                     a.setdefault("keys", val)
+                elif k == "hotkey" and isinstance(val, str):
+                    a.setdefault("keys", [x.strip() for x in val.split("+") if x.strip()])
                 elif isinstance(val, (list, tuple)) and len(val) >= 2:
                     a.setdefault("x", val[0])
                     a.setdefault("y", val[1])
@@ -518,7 +573,7 @@ async def _plan_skydive_windows_batch(
     uia_raw = win_ctx.get("uia") or []
     uia_str = " ".join(
         f"#{e.get('id')}{e.get('t')}\"{str(e.get('n',''))[:18]}\"({e.get('x')},{e.get('y')})"
-        for e in uia_raw[:28]
+        for e in uia_raw[:32]
     ) or "none"
     hist_txt = " | ".join(history[-5:]) if history else "none"
     actx = addressee_ctx or {}
@@ -545,6 +600,7 @@ async def _plan_skydive_windows_batch(
     ledger_plan = actx.get("goal_plan") or []
     ledger_done = actx.get("goal_completed") or []
     live_steer = actx.get("live_steering") or []
+    coord_warn = str(win_ctx.get("coord_warning") or "").strip()
     user_prompt = (
         f"STEP:{step_num}/10 MODE:{track} SCREEN:{sw}x{sh} FG:{fg} CALL_APP:{str(call_app).lower()} USER_DREW_INK:{str(drew_ink).lower()}\n"
         f"WINS:{json.dumps(open_wins, ensure_ascii=False)}\n"
@@ -556,6 +612,7 @@ async def _plan_skydive_windows_batch(
         f"HIST:{hist_txt}\n"
         f"{('URGENT_LIVE_USER_STEERING:' + ' | '.join(live_steer) + chr(10)) if live_steer else ''}"
         f"{('STUCK_WARNING:' + stuck_hint + chr(10)) if stuck_hint else ''}"
+        f"{('COORD_WARNING:' + coord_warn[:120] + chr(10)) if coord_warn else ''}"
         f"GOAL_UTTERANCE:{user_text}"
     )
 
@@ -711,6 +768,90 @@ class NativeSkydiveSession:
         self.tts_playing: bool = False
         self.last_speak_ts: float = 0.0
         self.slot_gate: StrataSlotGate = _STRATA_SLOT_GATE
+        self.jev_router: Any = None  # Optional per-session router override (None -> shared lazy singleton)
+
+    def _merge_win_ctx(self, new_wc: Any) -> None:
+        """Merge incoming win_ctx without losing UIA (or coord_warning) on heartbeats that omit them."""
+        if not isinstance(new_wc, dict) or not new_wc:
+            return
+        old = self.win_ctx if isinstance(self.win_ctx, dict) else {}
+        merged = {**old, **new_wc}
+        if "uia" not in new_wc and old.get("uia"):
+            merged["uia"] = old["uia"]
+        # Swift WinContext.toJSONObject omits coord_warning iff coordWarning == nil (healthy now).
+        if "coord_warning" not in new_wc:
+            merged.pop("coord_warning", None)
+        self.win_ctx = merged
+
+    async def _send_direct_reply(self, text: str, caption: str | None = None) -> None:
+        clean_txt = str(text or "").strip()
+        if not clean_txt or self.closed:
+            return
+        self.last_ai_said = clean_txt
+        await self.send_json({"type": "speak_text", "turn_id": self.turn_id, "text": clean_txt})
+        await self.send_json({"type": "state", "state": "listening", "caption": (caption or clean_txt)[:60]})
+
+    async def _classify_with_jev(self, text: str, fg: str = "") -> dict[str, Any]:
+        router = self.jev_router if self.jev_router is not None else _get_jev_router()
+        if router is None:
+            return {"intent": "fallback", "intent_prob": 0.0, "space": "", "space_prob": 0.0}
+        try:
+            res = await router.classify(text, fg=fg)
+            return res if isinstance(res, dict) else {"intent": "fallback"}
+        except Exception as e:
+            print(f"[JEV] session classify error: {type(e).__name__}: {e}", flush=True)
+            return {"intent": "fallback", "intent_prob": 0.0, "space": "", "space_prob": 0.0}
+
+    def _launch_jev_direct_url(
+        self,
+        text: str,
+        url: str,
+        asr_ms: float = 0.0,
+        *,
+        label: str = "打开搜索",
+        ok_text: str = "已为你打开搜索结果",
+        acting_caption: str = "正在打开搜索结果",
+    ) -> None:
+        """Run direct open_app (search URL or whitelisted app alias) asynchronously so WS loop stays free."""
+        self.turn_id += 1
+        my_turn = self.turn_id
+        self.goal_text = text
+        self.history = []
+
+        async def _job() -> None:
+            try:
+                await self.send_json({"type": "transcript_final", "turn_id": my_turn, "text": text, "asr_ms": round(asr_ms, 1)})
+                await self.send_json({"type": "state", "state": "acting", "caption": acting_caption})
+                actions = [{"act": "open_app", "app": url, "label": label}]
+                t0 = time.perf_counter()
+                res = await self.execute_batch_on_client(actions, mode="fast")
+                exec_ms = (time.perf_counter() - t0) * 1000.0
+                if my_turn != self.turn_id or self.closed:
+                    return
+                if isinstance(res, dict) and res.get("win_ctx"):
+                    self._merge_win_ctx(res["win_ctx"])
+                if isinstance(res, dict) and res.get("ok"):
+                    msg = ok_text
+                    self.history.append(f"JevDirectURL: open_app {url} -> ok=True ({exec_ms:.0f}ms)")
+                    print(f"[JEV-DIRECT-URL] ok=True exec_ms={exec_ms:.0f}ms url={url}", flush=True)
+                    await self._send_direct_reply(msg)
+                else:
+                    err = str(res.get("error") or res.get("detail") or "执行失败")[:30] if isinstance(res, dict) else "执行失败"
+                    msg = f"打开搜索没成功：{err}"[:40]
+                    self.history.append(f"JevDirectURL: open_app {url} -> ok=False error={err}")
+                    print(f"[EXEC-FAILED] direct_url ok=False error={err!r} url={url}", flush=True)
+                    await self._send_direct_reply(msg, caption=msg)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"[JEV-DIRECT-URL] exception: {type(e).__name__}: {e}", flush=True)
+                if my_turn == self.turn_id:
+                    await self.send_json({"type": "state", "state": "listening", "caption": f"打开异常: {str(e)[:24]}"})
+            finally:
+                if my_turn == self.turn_id:
+                    self.goal_text = ""
+
+        self.active_task = asyncio.create_task(_job())
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -727,6 +868,7 @@ class NativeSkydiveSession:
         clean_txt = re.sub(r"[`*_#\[\]<>|~]+", "", text).strip()
         if not clean_txt:
             return
+        self.last_ai_said = clean_txt
         await self.send_json({"type": "state", "state": "speaking", "caption": clean_txt})
         # Lock echo gate immediately before client plays voice so speakers can NEVER re-trigger mic!
         if self.vad is not None:
@@ -956,10 +1098,14 @@ class NativeSkydiveSession:
         last_action_sig = ""
         stuck_hint = ""
         last_exec_end_ts = 0.0
+        exec_fail_streak = 0
+        last_click_pos: tuple[int, int] | None = None
+        repeat_click_only_steps = 0
+        max_turn_steps = 6 if self.client_platform == "macos" else 10
         if force_addressed:
             await self.send_json({"type": "state", "state": "acting", "caption": f"正在处理：{user_text}"})
 
-        for step in range(1, 11):
+        for step in range(1, max_turn_steps + 1):
             if turn_id != self.turn_id:
                 return
             t_f0 = time.perf_counter()
@@ -994,7 +1140,7 @@ class NativeSkydiveSession:
                 "force_addressed": force_addressed or (step > 1) or (self.listen_mode == "always") or bool(override_frame_b64),
             }
 
-            use_stream = _stream_plan_enabled(self.client_platform)
+            use_stream = os.environ.get("QWENDIVE_STREAM_PLAN", "0").strip().lower() in ("1", "true", "on")
             await self.slot_gate.wait_turn()
             if turn_id != self.turn_id:
                 return
@@ -1065,13 +1211,14 @@ class NativeSkydiveSession:
                 return
 
             if step == 1:
-                self.last_addressed_ts = time.perf_counter()
+                if force_addressed:
+                    self.last_addressed_ts = time.perf_counter()
                 self.recent_overheard.append(f"[用户指令] {user_text}")
                 self.recent_overheard = self.recent_overheard[-6:]
                 if utt_id:
                     await self.send_json({"type": "command_confirmed", "utt_id": utt_id})
 
-            actions = plan.get("actions") or []
+            actions = _normalize_actions(plan.get("actions") or [])
             speak_txt = str(plan.get("speak") or "").strip()
             explain_txt = str(plan.get("explanation") or "").strip()
             progress_txt = str(plan.get("progress") or "").strip()
@@ -1137,48 +1284,62 @@ class NativeSkydiveSession:
 
             if not done:
                 speak_txt = ""
-            if speak_txt and done:
-                self.last_ai_said = speak_txt
+            clean_actions, drop_reasons = sanitize_actions(actions, ctx.get("uia") or self.win_ctx.get("uia"), user_text)
+            if drop_reasons:
+                print(f"[SANITIZE] turn={turn_id} step={step} dropped={len(drop_reasons)} reasons={drop_reasons}", flush=True)
 
-            # Render visual annotations AND anywhere-on-screen contextual callout cards!
-            for a in actions:
+            # Render visual annotations AND anywhere-on-screen contextual callout cards (surviving actions only).
+            for a in clean_actions:
                 act_k = str(a.get("act", "")).lower()
                 if act_k == "callout":
                     co_body = str(a.get("text") or explain_txt or speak_txt)[:240]
                     await self.send_json(
                         {
                             "type": "callout",
-                            "x": int(a.get("x", 500)),
-                            "y": int(a.get("y", 500)),
+                            "x": _safe_int(a.get("x"), 500),
+                            "y": _safe_int(a.get("y"), 500),
                             "title": str(a.get("title") or a.get("label") or "QwenDive 讲解")[:32],
                             "text": co_body,
                             "circle": bool(a.get("circle", True)),
-                            "duration_ms": max(5000, min(25000, int(a.get("duration_ms", 14000)))),
+                            "duration_ms": max(5000, min(25000, _safe_int(a.get("duration_ms"), 14000))),
                         }
                     )
                 elif act_k in ("click", "double_click", "right_click", "type", "annotate", "scroll"):
                     await self.send_json(
                         {
                             "type": "annotate",
-                            "x": int(a.get("x", 500)),
-                            "y": int(a.get("y", 500)),
-                            "label": str(a.get("label") or a.get("act"))[:44],
+                            "x": _safe_int(a.get("x"), 500),
+                            "y": _safe_int(a.get("y"), 500),
+                            "label": action_display_label(a)[:44],
                             "kind": "circle" if act_k == "annotate" else "click",
                             "duration_ms": 3800 if act_k == "annotate" else 1800,
                         }
                     )
 
-            exec_actions = [a for a in actions if str(a.get("act", "")).lower() not in ("annotate", "callout")]
+            physical_kinds = ("click", "double_click", "right_click", "type", "hotkey")
+            had_physical = any(str(a.get("act", "")).lower() in physical_kinds for a in actions)
+            exec_actions = [a for a in clean_actions if str(a.get("act", "")).lower() not in ("annotate", "callout")]
+            if had_physical and not exec_actions:
+                honest = "没找到可靠的输入位置，已停止盲操作，请告诉我关键词"
+                self.history.append(
+                    f"Step {step} ({progress_txt or track}): sanitized dropped all physical actions ({'; '.join(drop_reasons)[:100]}) -> stop"
+                )
+                print(f"[SANITIZE-ABORT] turn={turn_id} step={step} reasons={drop_reasons} req={user_text!r}", flush=True)
+                if turn_id == self.turn_id:
+                    await self.speak(turn_id, honest)
+                    await self.send_json({"type": "state", "state": "listening", "caption": honest})
+                return
+
             # Command rules can add an approval requirement, never clear a planner flag.
             sensitive = sensitive or contains_sensitive_command(exec_actions)
-            spoken_in_parallel = False
+            spoken = False
             if exec_actions and not self.annotate_only:
                 need_gate = (self.safety_mode == "strict") or (self.safety_mode == "smart" and sensitive)
                 if need_gate:
                     ev = asyncio.Event()
                     self.pending_approval_ev = ev
                     self.pending_approval_ok = False
-                    summary = " → ".join(str(a.get("label") or a.get("act")) for a in exec_actions[:3])
+                    summary = " → ".join(action_display_label(a) for a in exec_actions[:3])
                     await self.send_json({"type": "approval_request", "summary": summary, "sensitive": sensitive})
                     await self.speak(turn_id, f"涉及敏感操作：{summary}，确认执行吗？")
                     try:
@@ -1198,18 +1359,20 @@ class NativeSkydiveSession:
                     {
                         "type": "state",
                         "state": "acting",
-                        "caption": cap_prefix + " → ".join(str(a.get("label") or a.get("act")) for a in exec_actions[:3]),
+                        "caption": cap_prefix + " → ".join(action_display_label(a) for a in exec_actions[:3]),
                     }
                 )
-                t_e0 = time.perf_counter()
-                if done and speak_txt:
-                    spoken_in_parallel = True
-                    _, res = await asyncio.gather(
-                        self.speak(turn_id, speak_txt),
-                        self.execute_batch_on_client(exec_actions, mode=track),
-                    )
+                # Hard loop-breaker (server-side, not reliant on model obeying STUCK_WARNING):
+                # 3 consecutive click-only batches at nearly the same spot without typing progress -> stop.
+                is_click_only = bool(exec_actions) and all(str(a.get("act", "")).lower() == "click" for a in exec_actions)
+                cx, cy = _safe_int(exec_actions[0].get("x"), -999), _safe_int(exec_actions[0].get("y"), -999)
+                if is_click_only and last_click_pos is not None and abs(cx - last_click_pos[0]) <= 40 and abs(cy - last_click_pos[1]) <= 40:
+                    repeat_click_only_steps += 1
                 else:
-                    res = await self.execute_batch_on_client(exec_actions, mode=track)
+                    repeat_click_only_steps = 0
+                last_click_pos = (cx, cy) if is_click_only else None
+                t_e0 = time.perf_counter()
+                res = await self.execute_batch_on_client(exec_actions, mode=track)
                 exec_ms = (time.perf_counter() - t_e0) * 1000.0
                 last_exec_end_ts = time.perf_counter()
                 print(
@@ -1220,7 +1383,7 @@ class NativeSkydiveSession:
                     self.latest_frame_b64 = res["image_b64"]
                 prev_fg = str(self.win_ctx.get("foreground_title", ""))
                 if res.get("win_ctx"):
-                    self.win_ctx = res["win_ctx"]
+                    self._merge_win_ctx(res["win_ctx"])
                 new_fg = str(self.win_ctx.get("foreground_title", ""))
 
                 cur_sig = json.dumps([(a.get("act"), a.get("x"), a.get("y"), a.get("app"), a.get("text")) for a in exec_actions], ensure_ascii=False)
@@ -1230,12 +1393,36 @@ class NativeSkydiveSession:
                     stuck_hint = ""
                 last_action_sig = cur_sig
 
-                self.history.append(
-                    f"Step {step} ({progress_txt or track}): {[a.get('label') or a.get('act') for a in exec_actions]} -> ok={res.get('ok')} fg={new_fg[:24]} ({res.get('detail', '')})"
-                )
-                if not res.get("ok"):
-                    await self.speak(turn_id, f"操作暂停了：{res.get('error', '已中断')}。")
-                    return
+                if res.get("ok"):
+                    exec_fail_streak = 0
+                    self.history.append(
+                        f"Step {step} ({progress_txt or track}): {[action_display_label(a) for a in exec_actions]} -> ok=True fg={new_fg[:24]} ({str(res.get('detail', ''))[:80]})"
+                    )
+                    if is_click_only and repeat_click_only_steps >= 1 and turn_id == self.turn_id:
+                        honest = "连续点击同一位置没有进展，已安全停下，请告诉我具体要输入什么"
+                        print(f"[LOOP-BREAK] turn={turn_id} step={step} stopped after repeated click-only near ({cx},{cy}) req={user_text!r}", flush=True)
+                        self.history.append(f"LoopBreak: repeated click-only near ({cx},{cy}) stopped after step {step}")
+                        await self.speak(turn_id, honest)
+                        await self.send_json({"type": "state", "state": "listening", "caption": honest[:50]})
+                        spoken = True
+                        return
+                else:
+                    err_txt = str(res.get("error") or res.get("detail") or "执行失败").strip()
+                    short_err = err_txt[:30]
+                    self.history.append(
+                        f"Step {step} ({progress_txt or track}): {[a.get('label') or a.get('act') for a in exec_actions]} -> ok=False error={short_err} fg={new_fg[:24]}"
+                    )
+                    print(f"[EXEC-FAILED] turn={turn_id} step={step} ok=False error={short_err!r} req={user_text!r}", flush=True)
+                    cap = (f"这步没做成，已停下：{short_err}" if short_err else "这步没做成，已停下")[:50]
+                    if turn_id == self.turn_id:
+                        await self.send_json({"type": "state", "state": "listening", "caption": cap})
+                    if any(k in err_txt for k in ("focus_not_input", "focus_not_found", "open_app_failed", "前台", "窗口", "已急停", "已中断", "坐标环境不可靠")):
+                        return
+                    exec_fail_streak += 1
+                    if exec_fail_streak >= 2:
+                        return
+                    await asyncio.sleep(0.20)
+                    continue
             else:
                 print(
                     f"[TURN {turn_id}.{step} {track.upper()}] frame={frame_ms:.0f}ms llm={plan_ms:.0f}ms qa_or_callout h264_rx={self.h264_frames_rx} err={self.h264_dec.decode_errors} req={user_text!r}",
@@ -1243,13 +1430,13 @@ class NativeSkydiveSession:
                 )
 
             if done or not exec_actions:
-                if speak_txt and not spoken_in_parallel:
+                if speak_txt and not spoken:
                     await self.speak(turn_id, speak_txt)
-                    spoken_in_parallel = True
+                    spoken = True
                 break
             await asyncio.sleep(0.20)
 
-        if turn_id == self.turn_id and not spoken_in_parallel:
+        if turn_id == self.turn_id and not spoken:
             await self.send_json({"type": "state", "state": "listening", "caption": "聆听中"})
 
     async def dispatch_utterance(
@@ -1297,7 +1484,83 @@ class NativeSkydiveSession:
         in_followup = (self.last_addressed_ts > 0) and ((time.perf_counter() - self.last_addressed_ts) <= 15.0)
         fg_now = str(self.win_ctx.get("foreground_title", ""))
         in_call_now = is_in_call_app(fg_now)
-        if not force_direct and not override_frame_b64 and not recently_preempted:
+
+        # 1.5 Jev CPU front-stage intent & execution-space router (macOS smart mode only).
+        #     Approvals, barge-in/preempt echoes and short confirm/filler fast paths above stay untouched.
+        jev_command = False
+        compact_clean = re.sub(r"[\W_]+", "", clean).lower()
+        jev_eligible = (
+            self.client_platform == "macos"
+            and self.listen_mode == "smart"
+            and not force_direct
+            and not override_frame_b64
+            and not recently_preempted
+            and self.pending_approval_ev is None
+            and voice_decision(clean) is None
+            and compact_clean not in PURE_FILLER_EXACT
+        )
+        if jev_eligible:
+            t_j0 = time.perf_counter()
+            jres = await self._classify_with_jev(clean, fg_now)
+            jev_ms = (time.perf_counter() - t_j0) * 1000.0
+            j_intent = str(jres.get("intent") or "fallback")
+            j_iprob = float(jres.get("intent_prob") or 0.0)
+            j_space = str(jres.get("space") or "") if j_intent == "command" else ""
+            j_sprob = float(jres.get("space_prob") or 0.0) if j_space else 0.0
+            if j_intent == "stop" and j_iprob >= 0.55:
+                print(f"[JEV-GATE] decision=stop iprob={j_iprob:.3f} jev_ms={jev_ms:.0f} text={clean!r}", flush=True)
+                if (self.active_task is not None and not self.active_task.done()) or self.planning_in_flight:
+                    await self.trigger_barge_in("voice_stop")
+                await self._send_direct_reply("好的，已停止当前操作", caption="好的，已停止当前操作")
+                return
+            if j_intent == "chat" and j_iprob >= 0.5:
+                is_complaint = any(k in clean for k in ("没成功", "干什么", "错了", "不对", "失败", "不好使", "怎么回事", "为啥"))
+                reply = "抱歉刚才没操作好，请告诉我你想让我搜什么或点哪里" if is_complaint else "我在呢，需要我帮你搜什么或点哪里吗？"
+                print(f"[JEV-GATE] decision=chat iprob={j_iprob:.3f} jev_ms={jev_ms:.0f} reply={reply!r} text={clean!r}", flush=True)
+                await self._send_direct_reply(reply, caption=reply)
+                return
+            if j_intent == "command" and j_iprob >= 0.5:
+                explicit_box = is_explicit_page_box_request(clean)
+                print(
+                    f"[JEV-GATE] decision=command space={j_space} iprob={j_iprob:.3f} sprob={j_sprob:.3f} "
+                    f"explicit_box={int(explicit_box)} jev_ms={jev_ms:.0f} text={clean!r}",
+                    flush=True,
+                )
+                if not _is_compound_goal(clean):
+                    url = build_search_url(clean, fg_now)
+                    has_search_word = any(k in clean for k in ("搜", "查一下", "查找"))
+                    # Non-explicit-box search with a clean site URL goes straight to the results page
+                    # deterministically (avoids Jev space top-1 flipping between direct_url and page_input).
+                    direct_hit = bool(url and has_search_word and not explicit_box)
+                    page_fallback_hit = bool(
+                        url
+                        and has_search_word
+                        and j_space == "page_input"
+                        and not explicit_box
+                        and not has_page_input(self.win_ctx.get("uia"))
+                    )
+                    if direct_hit or page_fallback_hit:
+                        why = "direct_url" if direct_hit else "page_input_fallback_url"
+                        print(f"[JEV-GATE] shortcut={why} url={url}", flush=True)
+                        self._launch_jev_direct_url(clean, url, asr_ms=asr_ms)
+                        return
+                    if not has_search_word:
+                        app_alias = match_direct_open_app(clean)
+                        if app_alias:
+                            print(f"[JEV-GATE] shortcut=app_open app={app_alias} sprob={j_sprob:.3f}", flush=True)
+                            self._launch_jev_direct_url(
+                                clean,
+                                app_alias,
+                                asr_ms=asr_ms,
+                                label=f"打开{app_alias}",
+                                ok_text=f"已为你打开{app_alias}",
+                                acting_caption=f"正在打开{app_alias}",
+                            )
+                            return
+                jev_command = True
+                force_addr = True
+
+        if not force_direct and not override_frame_b64 and not recently_preempted and not jev_command:
             dec, reason = fast_addressee_screen(
                 clean,
                 rms_peak=rms_peak,
@@ -1335,16 +1598,27 @@ class NativeSkydiveSession:
         #    - ANY live hint/correction while acting (e.g. "Antigravity在下面开着呢", "点左边", "你没讲解呀")
         #      -> INJECT IMMEDIATELY into `live_steering` so step+1 obeys it within <1 second!
         chain_prefixes = ("然后", "等会", "顺便", "接下来", "再打开", "再帮我", "再把", "再搜")
+        steer_markers = ("点左", "点右", "往左", "往右", "往上", "往下", "不是那个", "改成", "换成")
+        compact_len = len(compact_clean)
         if is_acting:
-            if any(clean.startswith(cp) for cp in chain_prefixes):
+            if (not force_addr) and any(clean.startswith(cp) for cp in chain_prefixes) and self.goal_text:
                 self.turn_queue.append(item)
                 print(f"[FULL-DUPLEX QUEUED #{len(self.turn_queue)}] {clean!r}", flush=True)
                 await self.send_json({"type": "queued", "text": clean, "queue_len": len(self.turn_queue)})
-            else:
+            elif (not force_direct) and compact_len <= 16 and any(m in clean for m in steer_markers):
+                # Only short spatial/correction hints steer the current multi-step goal via live_steering.
                 self.live_steering.append(clean)
                 self.live_steering = self.live_steering[-4:]
                 print(f"[LIVE-STEERING INJECTED] {clean!r}", flush=True)
                 await self.send_json({"type": "steering_ack", "text": clean})
+            else:
+                # A complete new user command (voice command or typed text_input) must NEVER be swallowed
+                # into live_steering (which single-step / direct-URL tasks never read). Supersede the old
+                # turn by advancing turn_id (without barge_in, so client _abortFlag is not set for the new turn).
+                print(f"[FULL-DUPLEX REPLACE] superseding active task with new command: {clean!r}", flush=True)
+                self.turn_id += 1
+                self.live_steering.clear()
+                self._launch_turn_chain(item)
             return
 
         self._launch_turn_chain(item)
@@ -1428,7 +1702,7 @@ async def ws_skydive_video(ws: WebSocket):
                 try:
                     d = json.loads(msg["text"])
                     if d.get("type") == "win_ctx" and d.get("win_ctx"):
-                        sess.win_ctx = d["win_ctx"]
+                        sess._merge_win_ctx(d["win_ctx"])
                 except Exception:
                     pass
     except WebSocketDisconnect:
@@ -1533,7 +1807,7 @@ async def ws_skydive_native(ws: WebSocket):
 
             if mtype == "win_ctx":
                 if data.get("win_ctx"):
-                    sess.win_ctx = data["win_ctx"]
+                    sess._merge_win_ctx(data["win_ctx"])
                     if isinstance(sess.win_ctx, dict) and sess.win_ctx.get("platform") == "macos":
                         sess.client_platform = "macos"
             elif mtype == "frame":
@@ -1542,7 +1816,7 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.latest_frame_b64 = b64
                     sess.canvas_ts = time.perf_counter()
                 if data.get("win_ctx"):
-                    sess.win_ctx = data["win_ctx"]
+                    sess._merge_win_ctx(data["win_ctx"])
                     if isinstance(sess.win_ctx, dict) and sess.win_ctx.get("platform") == "macos":
                         sess.client_platform = "macos"
                 if sess.pending_frame_fut is not None and not sess.pending_frame_fut.done():
@@ -1564,7 +1838,7 @@ async def ws_skydive_native(ws: WebSocket):
             elif mtype == "local_transcript":
                 # QwenDive v5.0 Edge ASR path: laptop ran SenseVoice-Small int8 + Adaptive CAM++ locally!
                 if data.get("win_ctx"):
-                    sess.win_ctx = data["win_ctx"]
+                    sess._merge_win_ctx(data["win_ctx"])
                     if isinstance(sess.win_ctx, dict) and sess.win_ctx.get("platform") == "macos":
                         sess.client_platform = "macos"
                 ut = str(data.get("text", "")).strip()

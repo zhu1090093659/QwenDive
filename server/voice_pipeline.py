@@ -79,11 +79,11 @@ CALL_APP_KEYWORDS = (
 
 # Direct assistant commands, corrections, or complaints -> NEVER allow Layer-3 to ignore these!
 DIRECT_INTENT_HINTS = (
-    "我让你", "让你", "帮我", "给我", "麻烦你", "请你", "你怎么", "你给我", "你把", "你帮", "你这", "你开",
+    "我让你", "让你", "帮我", "给我", "麻烦你", "请你", "你给我", "你把", "你帮", "你这", "你开",
     "搜索", "搜一下", "搜个", "重搜", "查一下", "打开", "关掉", "关闭", "点一下", "点击", "双击", "右键",
-    "输入", "写上", "写一个", "改成", "改一下", "换成", "重新", "删除", "复制", "粘贴", "保存", "放大", "缩小",
+    "写上", "写一个", "改成", "改一下", "换成", "重新", "删除", "复制", "粘贴", "保存", "放大", "缩小",
     "滑到", "滚动", "往上", "往下", "回到", "切换", "截图", "解释", "看看", "屏幕上", "圈出来", "后台",
-    "已忽略", "为什么不", "不是这个", "开错了", "搜错了", "打错了", "点错了", "不对",
+    "已忽略", "不是这个", "开错了", "搜错了", "打错了", "点错了",
 )
 
 
@@ -165,6 +165,8 @@ def fast_addressee_screen(
     if not in_call:
         if any(h in cleaned for h in DIRECT_INTENT_HINTS):
             return "pass", "明确指令/纠错"
+        if voiceprint_zone == "uncertain":
+            return "ignore", "声纹不确定非明确指令"
         # Active 15-second follow-up by confirmed owner (e.g. spelling out "盒子的盒、桥梁的桥" right after a search!)
         if in_followup and voiceprint_zone in ("owner", "learning", "uncalibrated", "disabled", "short"):
             return "pass", "连续对话追问/纠错"
