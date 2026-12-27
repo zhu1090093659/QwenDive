@@ -83,8 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
 
-        logger.log("启动 SessionEngine（默认休眠待命，不开麦克风）")
+        logger.log("启动 SessionEngine（启动后自动唤醒，开启麦克风监听）")
         sessionEngine.start()
+        sessionEngine.setSessionActive(true)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.runDeferredPermissionCheck()

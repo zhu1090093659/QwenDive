@@ -868,8 +868,9 @@ final class HeadUnitWindowController: NSObject {
         if isPreviewActive { return true }
         if state.serverState == "acting" || state.serverState == "speaking" { return true }
         if state.sessionActive && state.serverState == "user_speaking" { return true }
-        if !state.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        return Date().timeIntervalSince(lastLiveTranscriptDate) < 2.0
+        if !state.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           Date().timeIntervalSince(lastLiveTranscriptDate) < 2.5 { return true }
+        return false
     }
 
     private func restingMode(now: Date) -> IslandDisplayMode {
