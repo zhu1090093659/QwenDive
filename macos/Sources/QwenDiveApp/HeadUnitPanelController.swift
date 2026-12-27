@@ -944,7 +944,9 @@ final class HeadUnitWindowController: NSObject {
     private var isActiveNow: Bool {
         if isPreviewActive { return true }
         if state.serverState == "acting" || state.serverState == "speaking" { return true }
-        if state.sessionActive && state.serverState == "user_speaking" { return true }
+        // Keep the notch-wing band visibly expanded whenever listening on an active session;
+        // only retract to plain notch micro-LED when sleeping / inactive (idle standby).
+        if state.sessionActive && (state.serverState == "listening" || state.serverState == "user_speaking") { return true }
         if !state.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            Date().timeIntervalSince(lastLiveTranscriptDate) < 2.5 { return true }
         return false

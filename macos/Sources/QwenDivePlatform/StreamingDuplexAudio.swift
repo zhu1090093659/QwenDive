@@ -538,7 +538,11 @@ final class StreamingDuplexListener {
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
-        if wantVoiceProcessing {
+        // Never enable VoiceProcessingIO on real capture: TTS plays via standalone AVSpeechSynthesizer
+        // outside this unit's downlink, causing Apple VoiceProcessor downlink sample-time I/O faults
+        // (error 560541551) that starve the microphone uplink. Non-AEC hard mic gate handles echo instead.
+        let allowSystemVoiceProcessingIO = false
+        if wantVoiceProcessing && allowSystemVoiceProcessingIO {
             do {
                 try inputNode.setVoiceProcessingEnabled(true)
                 print("[QwenDivePlatform] VoiceProcessingIO enabled (isVoiceProcessingEnabled=\(inputNode.isVoiceProcessingEnabled))")

@@ -137,6 +137,8 @@ public protocol PlatformServices: AnyObject {
     func setRealtimeHooks(onPartialText: @escaping (String) -> Void, onVoiceLevel: @escaping (Float) -> Void)
     // Toggle macOS VoiceProcessingIO (system AEC) for speaker-duplex mode; applies on next startListening.
     func setVoiceProcessingEnabled(_ enabled: Bool)
+    // True when VoiceProcessingIO AEC is compatible with this platform's TTS output path. Defaults true for tests/mocks.
+    var voiceProcessingAECSupported: Bool { get }
 }
 
 public extension PlatformServices {
@@ -158,6 +160,7 @@ public extension PlatformServices {
     func performShortcut(_ action: LocalShortcutAction) {}
     func setRealtimeHooks(onPartialText: @escaping (String) -> Void, onVoiceLevel: @escaping (Float) -> Void) {}
     func setVoiceProcessingEnabled(_ enabled: Bool) {}
+    var voiceProcessingAECSupported: Bool { true }
 }
 
 // MARK: - Core sub-services (implemented by QwenDiveCore agent)

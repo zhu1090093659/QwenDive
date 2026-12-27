@@ -119,6 +119,12 @@ public final class MacPlatformServices: PlatformServices {
         micListener.setRealtimeHooks(onPartialText: onPartialText, onVoiceLevel: onVoiceLevel)
     }
 
+    // VoiceProcessingIO requires the speaker playback to run through the same voice-processing unit's
+    // downlink reference. Our TTS plays via standalone AVSpeechSynthesizer (outside VP downlink), which
+    // causes Apple's VoiceProcessor to fault every 10ms (downlink DSP I/O fault 560541551, invalid sample
+    // time) and starve the microphone uplink completely. Disable VP on Mac and use the non-AEC hard mic gate.
+    public var voiceProcessingAECSupported: Bool { false }
+
     public func setVoiceProcessingEnabled(_ enabled: Bool) {
         micListener.setVoiceProcessingEnabled(enabled)
     }

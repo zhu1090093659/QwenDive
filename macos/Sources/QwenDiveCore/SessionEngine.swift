@@ -201,7 +201,7 @@ public final class SessionEngine: SessionControlling {
                     )
                     self.withLock {
                         self._listening = true
-                        self.voiceProcessingAECEnabled = voiceReplyOn
+                        self.voiceProcessingAECEnabled = voiceReplyOn && self.platform.voiceProcessingAECSupported
                     }
                 }
                 self.sendConfigAll()
@@ -283,8 +283,8 @@ public final class SessionEngine: SessionControlling {
                     self.platform.setMicrophoneGateMuted(true)
                 }
             } else if !self.withLock({ self._listening }) {
-                // Mic is not capturing yet; next startListening runs with voice processing enabled.
-                self.withLock { self.voiceProcessingAECEnabled = true }
+                // Mic is not capturing yet; next startListening runs with voice processing enabled (if supported).
+                self.withLock { self.voiceProcessingAECEnabled = self.platform.voiceProcessingAECSupported }
             }
             // If already listening without AEC, Platform applies AEC on next startListening; keep the
             // conservative mic gate until AEC is actually active on the capture stream.
