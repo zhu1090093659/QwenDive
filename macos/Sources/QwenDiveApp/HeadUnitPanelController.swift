@@ -867,7 +867,7 @@ final class HeadUnitWindowController: NSObject {
     private var isActiveNow: Bool {
         if isPreviewActive { return true }
         if state.serverState == "acting" || state.serverState == "speaking" { return true }
-        if state.sessionActive && (state.serverState == "listening" || state.serverState == "user_speaking") { return true }
+        if state.sessionActive && state.serverState == "user_speaking" { return true }
         if !state.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         return Date().timeIntervalSince(lastLiveTranscriptDate) < 2.0
     }

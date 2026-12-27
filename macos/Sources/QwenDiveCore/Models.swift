@@ -23,9 +23,10 @@ public struct WinContext: Equatable {
     public var cursorXY: [Int]
     public var uia: [UIAElement]?
     public var platform: String?
-    public init(screenW: Int = 1920, screenH: Int = 1080, foregroundTitle: String = "", openWindows: [String] = [], cursorXY: [Int] = [0, 0], uia: [UIAElement]? = nil, platform: String? = "macos") {
+    public var coordWarning: String?
+    public init(screenW: Int = 1920, screenH: Int = 1080, foregroundTitle: String = "", openWindows: [String] = [], cursorXY: [Int] = [0, 0], uia: [UIAElement]? = nil, platform: String? = "macos", coordWarning: String? = nil) {
         self.screenW = screenW; self.screenH = screenH; self.foregroundTitle = foregroundTitle
-        self.openWindows = openWindows; self.cursorXY = cursorXY; self.uia = uia; self.platform = platform
+        self.openWindows = openWindows; self.cursorXY = cursorXY; self.uia = uia; self.platform = platform; self.coordWarning = coordWarning
     }
     public func toJSONObject() -> [String: Any] {
         var d: [String: Any] = [
@@ -34,8 +35,9 @@ public struct WinContext: Equatable {
             "open_windows": Array(openWindows.prefix(14)),
             "cursor_xy": cursorXY.count >= 2 ? Array(cursorXY.prefix(2)) : [0, 0],
         ]
-        if let uia { d["uia"] = uia.prefix(28).map { $0.toJSONObject() } }
+        if let uia { d["uia"] = uia.prefix(32).map { $0.toJSONObject() } }
         if let platform { d["platform"] = platform }
+        if let coordWarning { d["coord_warning"] = coordWarning }
         return d
     }
 }

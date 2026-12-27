@@ -34,6 +34,8 @@ public final class SessionEngine: SessionControlling {
     private var _lastFollowupUptime: TimeInterval = -1000
     private var _lastUserText = ""
     private var _lastUttId = ""
+    private var _lastGoalAppName = ""
+    private var _pendingTextDuringBatch: String? = nil
     private var _currentSpeakingText = ""
     private var winCtxTimer: DispatchSourceTimer?
     // Queue-confined to sessionQueue.
@@ -213,6 +215,7 @@ public final class SessionEngine: SessionControlling {
                     self._abortGeneration += 1
                     self._isSpeaking = false
                     self._pendingApproval = false
+                    self._pendingTextDuringBatch = nil
                     return prev
                 }
                 if wasListening { self.platform.stopListening() }
@@ -403,11 +406,13 @@ public final class SessionEngine: SessionControlling {
 
     private func submitTextOnQueue(_ text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let fgTitle = platform.captureWindowContext(includeUIA: false).foregroundTitle
         withLock {
             _lastUserText = text
             _lastUttId = ""
             _lastFollowupUptime = ProcessInfo.processInfo.systemUptime
             _abortFlag = false
+            _lastGoalAppName = Self.appNamePart(of: fgTitle)
         }
         callbacks.onState("acting", "正在处理：" + text)
         uplinkQueue.async { [weak self] in
@@ -424,10 +429,12 @@ public final class SessionEngine: SessionControlling {
         vpScore: Double?,
         vpZone: String
     ) {
+        let fgTitle = platform.captureWindowContext(includeUIA: false).foregroundTitle
         withLock {
             _lastUserText = text
             _lastUttId = uttId
             _lastFollowupUptime = ProcessInfo.processInfo.systemUptime
+            _lastGoalAppName = Self.appNamePart(of: fgTitle)
         }
         let asrMs = info.asrMs
         let aedTags = info.aedTags
@@ -643,9 +650,29 @@ public final class SessionEngine: SessionControlling {
                 return
             }
         }
+        if vpZone == "uncertain", let score = vpScore, score < 0.45 {
+            let inFollowup = withLock {
+                _lastFollowupUptime > 0
+                    && (ProcessInfo.processInfo.systemUptime - _lastFollowupUptime) <= Self.followupWindow
+            }
+            if !inFollowup {
+                callbacks.onIgnored(info.text, "声纹置信度不足")
+                callbacks.onLog("[声纹拦截] uncertain 分数 \(String(format: "%.3f", score)) 低于 0.45 且不在追问窗口：\(info.text)")
+                return
+            }
+        }
 
         let text = info.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+
+        // Local dismiss phrase: stop task and put session to sleep without LLM upload.
+        if Self.isDismissPhrase(text) {
+            callbacks.onLog("[本地休眠] 命中退下指令：\(text)")
+            triggerStopOnQueue()
+            setSessionActive(false)
+            callbacks.onState("sleeping", "好的，已退下休眠")
+            return
+        }
 
         let uttId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         if !info.embedding.isEmpty && info.rmsPeak >= 0.022 {
@@ -678,6 +705,14 @@ public final class SessionEngine: SessionControlling {
             triggerStopOnQueue()
             return
         }
+        if !busySpeakingOrExec && TextProcessing.isAbortPhrase(text) {
+            let compact = text.replacingOccurrences(of: "[\\s\\p{P}\\p{S}]+", with: "", options: .regularExpression)
+            if !compact.isEmpty && compact.count <= 6 {
+                callbacks.onLog("[本地停止] 空闲停止指令本地处理不上传：\(text)")
+                triggerStopOnQueue()
+                return
+            }
+        }
 
         let low = text.lowercased()
         let hasWake = Self.wakeWords.contains { low.contains($0) }
@@ -706,7 +741,7 @@ public final class SessionEngine: SessionControlling {
                     platform.speak(reply)
                 }
                 if !withLock({ _isSpeaking }) {
-                    callbacks.onState("listening", "聆听中")
+                    callbacks.onState("listening", reply.isEmpty ? action.summary : reply)
                 }
                 return
             }
@@ -753,17 +788,13 @@ public final class SessionEngine: SessionControlling {
         case .speakText(_, let text):
             let txt = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return }
-            withLock { _lastFollowupUptime = ProcessInfo.processInfo.systemUptime }
-            let userText = withLock { _lastUserText }
-            let fg = platform.captureWindowContext(includeUIA: false).foregroundTitle
-            memory.record(fgWindow: fg, userText: userText, aiReply: txt, actionsSummary: "", mode: "qa", thumbnailJPEG: nil)
-            if withLock({ _settings.voiceReplyEnabled }) {
-                withLock { _currentSpeakingText = txt }
-                callbacks.onState("speaking", txt)
-                platform.speak(txt)
+            if withLock({ _pendingBatches > 0 }) {
+                // Batch still running: hold premature replies (e.g. "好的") until execResult outcome is known.
+                withLock { _pendingTextDuringBatch = txt }
+                callbacks.onState("acting", "正在执行操作")
+                callbacks.onLog("[批次执行中] 暂存回复待结果确认：" + txt)
             } else {
-                callbacks.onState("listening", txt)
-                callbacks.onLog("[QwenDive 回复 · 静音] " + txt)
+                handleSpeakTextOnQueue(txt)
             }
 
         case .ttsAudio:
@@ -783,6 +814,9 @@ public final class SessionEngine: SessionControlling {
                 _lastFollowupUptime = ProcessInfo.processInfo.systemUptime
                 return _lastUserText
             }
+            let actSummary = actions.prefix(8).map { $0.act }.joined(separator: ", ")
+            callbacks.onLog("[收到动作批次 \(reqId)] 共 \(actions.count) 步：\(actSummary)")
+            callbacks.onState("acting", "正在执行操作")
             execQueue.async { [weak self] in
                 guard let self else { return }
                 let result = self.executeBatchActions(actions)
@@ -792,13 +826,16 @@ public final class SessionEngine: SessionControlling {
                     fgWindow: fg, userText: userText, aiReply: "",
                     actionsSummary: result.detail, mode: mode, thumbnailJPEG: shot?.jpegData
                 )
+                if !result.ok {
+                    self.callbacks.onLog("[动作批次失败] \(reqId) 已中止：\(result.error ?? "未知错误")")
+                }
+                self.onSessionQueue {
+                    self.completeBatchOnQueue(result: result)
+                }
                 self.transport.send(.execResult(reqId: reqId, result: result))
                 self.pushKeyframeSync()
                 self.captureQueue.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                     self?.pushKeyframeSync()
-                }
-                self.onSessionQueue {
-                    self.withLock { self._pendingBatches = max(0, self._pendingBatches - 1) }
                 }
             }
 
@@ -810,12 +847,14 @@ public final class SessionEngine: SessionControlling {
             withLock { _pendingApproval = false }
             callbacks.onApprovalClosed()
 
-        case .bargeIn:
+        case .bargeIn(let turnId, let reason):
             withLock {
                 _abortFlag = true
                 _abortGeneration += 1
                 _isSpeaking = false
+                _pendingTextDuringBatch = nil
             }
+            callbacks.onLog("[收到打断 barge_in] turn=\(turnId) reason=\(reason)")
             platform.stopSpeaking()
             platform.setMicrophoneGateMuted(false)
             callbacks.onLiveTranscript("")
@@ -854,9 +893,42 @@ public final class SessionEngine: SessionControlling {
 
     // MARK: - Batch execution (execQueue)
 
+    private static let physicalActs: Set<String> = [
+        "click", "double_click", "right_click", "type", "hotkey", "scroll",
+    ]
+
+    var lastGoalAppName: String { withLock { _lastGoalAppName } }
+
+    static func appNamePart(of foregroundTitle: String) -> String {
+        let trimmed = foregroundTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let barIndex = trimmed.firstIndex(of: "|") {
+            return String(trimmed[..<barIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    private static func appNamesMatch(_ a: String, _ b: String) -> Bool {
+        let la = a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lb = b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !la.isEmpty, !lb.isEmpty else { return true }
+        if la == lb { return true }
+        let shorter = la.count <= lb.count ? la : lb
+        let longer = la.count <= lb.count ? lb : la
+        return shorter.count >= 4 && longer.contains(shorter)
+    }
+
+    private static func focusTarget(of action: ExecAction) -> String {
+        let raw = action.app ?? action.title ?? action.label ?? ""
+        return appNamePart(of: raw)
+    }
+
     private func executeBatchActions(_ actions: [ExecAction]) -> ExecBatchResult {
         var details: [String] = []
         var extraNotes: [String] = []
+        var pending = actions
+        var executedFocusWindow = false
+        let goalApp = withLock { _lastGoalAppName }
         let isAborted: () -> Bool = { [weak self] in
             guard let self else { return true }
             return self.withLock { self._abortFlag }
@@ -864,20 +936,28 @@ public final class SessionEngine: SessionControlling {
         let shouldHalt: () -> Bool = {
             isAborted() || self.platform.isCursorInFailsafeCorner()
         }
-        let makeFailure: () -> ExecBatchResult = {
+        let makeFailure: (String) -> ExecBatchResult = { message in
             ExecBatchResult(
                 ok: false,
                 detail: details.joined(separator: ", "),
                 memoryNotes: extraNotes.joined(separator: " | "),
                 winContext: nil,
-                error: "已急停"
+                error: message
             )
         }
 
-        if shouldHalt() { return makeFailure() }
+        func isFocusOrOpen(_ act: String) -> Bool {
+            return act == "focus_window" || act == "open_app"
+        }
 
-        for action in actions {
-            if shouldHalt() { return makeFailure() }
+        func focusTargetsGoal(_ a: ExecAction) -> Bool {
+            guard isFocusOrOpen(a.act.lowercased()) else { return false }
+            if goalApp.isEmpty { return true }
+            let target = Self.focusTarget(of: a)
+            return !target.isEmpty && Self.appNamesMatch(target, goalApp)
+        }
+
+        func runOneAction(_ action: ExecAction) -> String? {
             let act = action.act.lowercased()
             if act == "bg_subtask" {
                 let cmd = (action.cmd ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -889,6 +969,7 @@ public final class SessionEngine: SessionControlling {
                     }
                     details.append("bg_subtask:\(title)(\(tid))")
                 }
+                return nil
             } else if act == "recall_memory" {
                 let q = action.query ?? ""
                 let mins: Double? = (action.minutes ?? 0) > 0 ? action.minutes : nil
@@ -899,29 +980,87 @@ public final class SessionEngine: SessionControlling {
                 }.joined(separator: "; ")
                 extraNotes.append(summary.isEmpty ? "无匹配记录" : summary)
                 details.append("recall:\(hits.count)")
+                return nil
             } else {
                 do {
                     let detail = try platform.executeAction(action, abortFlag: isAborted)
                     if !detail.isEmpty { details.append(detail) }
+                    if act == "focus_window" { executedFocusWindow = true }
+                    return nil
                 } catch {
-                    return ExecBatchResult(
-                        ok: false,
-                        detail: details.joined(separator: ", "),
-                        memoryNotes: extraNotes.joined(separator: " | "),
-                        winContext: nil,
-                        error: String(describing: error)
-                    )
+                    return String(describing: error)
                 }
+            }
+        }
+
+        func checkContextSafety() -> String? {
+            while true {
+                if shouldHalt() { return "已急停" }
+                var ctxNow = platform.captureWindowContext(includeUIA: false)
+
+                if let rawWarn = ctxNow.coordWarning {
+                    let warn = rawWarn.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !warn.isEmpty {
+                        if executedFocusWindow {
+                            ctxNow = platform.captureWindowContext(includeUIA: false)
+                            let warn2 = (ctxNow.coordWarning ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !warn2.isEmpty {
+                                return "坐标环境不可靠（\(warn2)），已安全中止"
+                            }
+                        } else if let fIdx = pending.firstIndex(where: { focusTargetsGoal($0) })
+                            ?? pending.firstIndex(where: { isFocusOrOpen($0.act.lowercased()) }) {
+                            let focusAction = pending.remove(at: fIdx)
+                            if let err = runOneAction(focusAction) { return err }
+                            continue
+                        } else {
+                            return "坐标环境不可靠（\(warn)），已安全中止"
+                        }
+                    }
+                }
+
+                let curApp = Self.appNamePart(of: ctxNow.foregroundTitle)
+                // Empty foregroundTitle means unknown (e.g. minimal mocks); only block when both sides non-empty and different.
+                if !goalApp.isEmpty && !curApp.isEmpty && !Self.appNamesMatch(curApp, goalApp) {
+                    if let fIdx = pending.firstIndex(where: { focusTargetsGoal($0) }) {
+                        let focusAction = pending.remove(at: fIdx)
+                        if let err = runOneAction(focusAction) { return err }
+                        continue
+                    }
+                    return "前台窗口已切换到 \(curApp)，非原目标 \(goalApp)，已中止防止误操作"
+                }
+                return nil
+            }
+        }
+
+        if shouldHalt() { return makeFailure("已急停") }
+        if pending.contains(where: { Self.physicalActs.contains($0.act.lowercased()) }),
+           let guardErr = checkContextSafety() {
+            return makeFailure(guardErr)
+        }
+
+        while !pending.isEmpty {
+            if shouldHalt() { return makeFailure("已急停") }
+            let action = pending.removeFirst()
+            let act = action.act.lowercased()
+            if Self.physicalActs.contains(act) {
+                if let guardErr = checkContextSafety() {
+                    return makeFailure(guardErr)
+                }
+                if shouldHalt() { return makeFailure("已急停") }
+            }
+            if let err = runOneAction(action) {
+                callbacks.onLog("[动作执行异常] \(act) 失败，停止剩余动作：\(err)")
+                return makeFailure(err)
             }
         }
 
         // Settle 0.22s after batch before capturing final win_ctx (interruptible).
         let settleEnd = ProcessInfo.processInfo.systemUptime + 0.22
         while ProcessInfo.processInfo.systemUptime < settleEnd {
-            if shouldHalt() { return makeFailure() }
+            if shouldHalt() { return makeFailure("已急停") }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        if shouldHalt() { return makeFailure() }
+        if shouldHalt() { return makeFailure("已急停") }
 
         var wc = platform.captureWindowContext(includeUIA: true)
         wc.platform = "macos"
@@ -932,6 +1071,75 @@ public final class SessionEngine: SessionControlling {
             winContext: wc,
             error: nil
         )
+    }
+
+    private func completeBatchOnQueue(result: ExecBatchResult) {
+        withLock {
+            _pendingBatches = max(0, _pendingBatches - 1)
+        }
+        let pendingReply: String? = withLock {
+            let t = _pendingTextDuringBatch
+            _pendingTextDuringBatch = nil
+            return t
+        }
+        if result.ok {
+            if let reply = pendingReply, !reply.isEmpty {
+                handleSpeakTextOnQueue(reply)
+            }
+        } else {
+            let isAbort = result.error == "已急停"
+            if !isAbort {
+                callbacks.onState("listening", "这步没做成，已安全停下")
+            }
+            if let reply = pendingReply, !reply.isEmpty {
+                callbacks.onLog("[动作未完成] 已丢弃批次期间的回复「\(reply)」：\(result.error ?? "未知错误")")
+            }
+        }
+    }
+
+    private func handleSpeakTextOnQueue(_ txt: String) {
+        let text = txt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        withLock { _lastFollowupUptime = ProcessInfo.processInfo.systemUptime }
+        let userText = withLock { _lastUserText }
+        let fg = platform.captureWindowContext(includeUIA: false).foregroundTitle
+        memory.record(fgWindow: fg, userText: userText, aiReply: text, actionsSummary: "", mode: "qa", thumbnailJPEG: nil)
+        if withLock({ _settings.voiceReplyEnabled }) {
+            withLock { _currentSpeakingText = text }
+            callbacks.onState("speaking", text)
+            platform.speak(text)
+        } else {
+            callbacks.onState("listening", text)
+            callbacks.onLog("[QwenDive 回复 · 静音] " + text)
+        }
+    }
+
+    // MARK: - Local dismiss phrase helpers
+
+    static func isDismissPhrase(_ text: String) -> Bool {
+        let cleaned = text.lowercased().replacingOccurrences(of: "[^\\p{L}\\p{N}]+", with: "", options: .regularExpression)
+        guard !cleaned.isEmpty else { return false }
+        if isSingleDismissClause(cleaned) { return true }
+        let parts = text.lowercased()
+            .replacingOccurrences(of: "[^\\p{L}\\p{N}]+", with: "|", options: .regularExpression)
+            .components(separatedBy: "|")
+            .filter { !$0.isEmpty }
+        return !parts.isEmpty && parts.allSatisfy { isSingleDismissClause($0) }
+    }
+
+    private static func isSingleDismissClause(_ s: String) -> Bool {
+        let exact: Set<String> = [
+            "退下", "退一下", "退下吧", "退一下吧", "不用你了", "你不用了",
+            "休息吧", "休息一下吧", "没事了退下",
+        ]
+        if exact.contains(s) { return true }
+        var stem = s
+        while let last = stem.last, last == "了" || last == "吧" || last == "呢" {
+            stem.removeLast()
+        }
+        guard !stem.isEmpty else { return false }
+        let stems: Set<String> = ["退下", "退一下", "不用你", "你不用", "休息", "休息一下", "没事了退下"]
+        return stems.contains(stem)
     }
 
     private func handleSubtaskDone(title: String, summary: String) {

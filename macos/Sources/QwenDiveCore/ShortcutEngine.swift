@@ -50,8 +50,23 @@ public final class ShortcutEngine: ShortcutMatching {
     );
 
     private static let openAppRegex = try! NSRegularExpression(pattern: #"^(?:打开|启动|开一下|打开一下)(.+)$"#)
-    private static let baiduRegex = try! NSRegularExpression(pattern: #"^(?:打开)?(?:百度|baidu)(?:搜索|搜一下|搜|查一下|查)(.+)$"#, options: [.caseInsensitive])
-    private static let biliRegex = try! NSRegularExpression(pattern: #"^(?:打开)?(?:b站|bilibili|哔哩哔哩)(?:搜索|搜一下|搜)(.+)$"#, options: [.caseInsensitive])
+    private static let baiduSearchRegex = try! NSRegularExpression(
+        pattern: #"^(?:打开|去|到|上|在)*(?:帮我|给我|请|麻烦)*(?:百度|baidu)(?:里面|里|上)?(?:给我|帮我)?(?:搜索|搜一下|搜|查找|查一下|查)(.+)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let biliSearchRegex = try! NSRegularExpression(
+        pattern: #"^(?:打开|去|到|上|在)*(?:帮我|给我|请|麻烦)*(?:哔哩哔哩|bilibili|b站)(?:里面|里|上)?(?:给我|帮我)?(?:搜索|搜一下|搜|查找|查一下)(.+)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let googleSearchRegex = try! NSRegularExpression(
+        pattern: #"^(?:打开|去|到|上|在)*(?:帮我|给我|请|麻烦)*(?:谷歌|google)(?:里面|里|上)?(?:给我|帮我)?(?:搜索|搜一下|搜|查找|查一下)(.+)$"#,
+        options: [.caseInsensitive]
+    )
+    private static let searchKeywordPrefixes = ["给我", "帮我", "一下", "几个", "一些", "有没有", "在", "里"]
+    private static let inputBoxPhrases = [
+        "这个搜索框", "搜索框里", "搜索框里面", "这个输入框", "输入框里", "输入框里面",
+        "搜索框", "输入框",
+    ]
 
     private static let muteSet: Set<String> = ["静音", "取消静音", "声音关掉", "关声音", "静音电脑"]
     private static let volUpSet: Set<String> = ["音量调大", "声音大一点", "大声点", "调大音量", "声音放大", "加音量", "音量加", "音量加大", "声音调大"]
@@ -60,6 +75,8 @@ public final class ShortcutEngine: ShortcutMatching {
 
     public func match(_ text: String, annotateOnly: Bool) -> LocalShortcutAction? {
         if annotateOnly { return nil }
+        // Explicit on-page input/search box references belong to the planner's in-page path.
+        if Self.inputBoxPhrases.contains(where: { text.contains($0) }) { return nil }
         let cmd = Self.normalize(text)
         if cmd.isEmpty || cmd.count > 28 { return nil }
 
@@ -72,11 +89,17 @@ public final class ShortcutEngine: ShortcutMatching {
         }
 
         // 2. Direct web searches.
-        if let groups = fullMatch(Self.baiduRegex, cmd), let q = groups.first, !q.isEmpty {
-            return .webSearch(engine: "baidu", query: q)
+        if let groups = fullMatch(Self.biliSearchRegex, cmd), let rawQ = groups.first {
+            let q = Self.cleanSearchKeyword(rawQ)
+            if !q.isEmpty { return .webSearch(engine: "bilibili", query: q) }
         }
-        if let groups = fullMatch(Self.biliRegex, cmd), let q = groups.first, !q.isEmpty {
-            return .webSearch(engine: "bilibili", query: q)
+        if let groups = fullMatch(Self.googleSearchRegex, cmd), let rawQ = groups.first {
+            let q = Self.cleanSearchKeyword(rawQ)
+            if !q.isEmpty { return .webSearch(engine: "google", query: q) }
+        }
+        if let groups = fullMatch(Self.baiduSearchRegex, cmd), let rawQ = groups.first {
+            let q = Self.cleanSearchKeyword(rawQ)
+            if !q.isEmpty { return .webSearch(engine: "baidu", query: q) }
         }
 
         // 3. Volume & media controls.
@@ -136,6 +159,7 @@ public final class ShortcutEngine: ShortcutMatching {
             switch engine.lowercased() {
             case "baidu": return "已打开百度搜\(shortQ)。"
             case "bilibili": return "已打开B站搜\(shortQ)。"
+            case "google": return "已打开谷歌搜\(shortQ)。"
             default: return "好的。"
             }
         case .volume(let delta):
@@ -174,6 +198,24 @@ public final class ShortcutEngine: ShortcutMatching {
             )
         }
         return s
+    }
+
+    private static func cleanSearchKeyword(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = true
+        while changed && !s.isEmpty {
+            changed = false
+            for p in searchKeywordPrefixes where s.hasPrefix(p) {
+                s = String(s.dropFirst(p.count))
+                changed = true
+                break
+            }
+        }
+        let tailChars: Set<Character> = ["吧", "呢", "啊", "呀", "嘛", "啦", "。", ".", "！", "!", "？", "?", "，", ",", "、", "～", "~"]
+        while let last = s.last, tailChars.contains(last) {
+            s.removeLast()
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func fullMatch(_ regex: NSRegularExpression, _ s: String) -> [String]? {

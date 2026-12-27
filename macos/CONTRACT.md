@@ -25,16 +25,16 @@
 
 ## 3. 坐标、窗口与动作语义（Swift 端严格统一）
 - 坐标空间：统一使用**主屏 Quartz 左上角原点「点」坐标**（与 `CGEvent(source: nil)?.location` 和 `CGEvent` 鼠标事件坐标一致）。`WinContext.screenW/screenH` 取主屏点坐标宽高（例如 1440×900 或 1512×982，不要乘 Retina backingScaleFactor），`cursorXY` 也是点坐标整数。`uia` 的 `x,y` 是控件中心相对该宽高的 0..1000 归一化整数。点击像素/点换算：先 `x_n = max(0, min(1000, x ?? 500))`，再 `px = Int(Double(x_n) / 1000.0 * Double(screenW))`（Py `int()` 截断一致）。
-- `win_ctx.foreground_title`：格式 `"AppName | 窗口标题"`（例如 `"Safari | Apple"`），**不要带 `.exe`**（拿不到标题时可只写 `"AppName"` 或 `"AppName | AppName"`）。`open_windows` 最多 14 项，格式 `"AppName | title"`。`uia` 最多 28 个元素，类型 `t` 只能用原 10 类缩写：`Btn`, `Chk`, `Combo`, `Input`, `Link`, `Item`, `Menu`, `Radio`, `Tab`, `UI`；`id` 从 1 递增；`n` 为名称/标题（截断到 30 字符内）。
+- `win_ctx.foreground_title`：格式 `"AppName | 窗口标题"`（例如 `"Safari | Apple"`），**不要带 `.exe`**（拿不到标题时可只写 `"AppName"` 或 `"AppName | AppName"`）。`open_windows` 最多 14 项，格式 `"AppName | title"`。`uia` 最多 32 个元素（页内输入框优先、浏览器地址栏固定命名为「浏览器地址栏」、书签栏 Combo 最多 3 个排尾），类型 `t` 只能用原 10 类缩写：`Btn`, `Chk`, `Combo`, `Input`, `Link`, `Item`, `Menu`, `Radio`, `Tab`, `UI`；`id` 从 1 递增；`n` 为名称/标题（截断到 24 字符内）。当窗口位于外接屏（`window_on_secondary_display`）或 Stage Manager 缩略/非活动 Space 几何失真（`window_not_active_space`）时，可附 `coord_warning` 且 `uia` 缺省，客户端护栏会拒绝盲点。
 - `exec_batch` 动作默认值与行为（严格对齐 `client/qwendive_app.py:371-492`，客户端循环在 Core `SessionEngine` 实现）：
   - `x_n/y_n` 缺省 500，`px,py` 按上面公式计算。
-  - `focus_window`：参数 `app ?? title ?? label`，按名称聚焦已开窗口，sleep 0.18s，`detail` 为 `focus:...` 或 `focus:NOT_FOUND:...`。
-  - `open_app`：`openApp` 优先启动/激活 Mac 应用（`app` 可能是中文名如「备忘录/访达/计算器/浏览器/Safari」或英文名，做常见中英文映射到 Mac 应用名/bundleId），找不到再尝试聚焦同名窗口，再不行用 `NSWorkspace` 打开路径/URL；sleep 0.18s，`detail` 为 `open:<app>` 或 `focus_existing:...`。
+  - `focus_window`：参数 `app ?? title ?? label`，按名称聚焦已开窗口，sleep 0.18s；成功 `detail` 为 `focus:...`，未找到正在运行的窗口时抛错（`focus_not_found:`，整批返回 `ok:false` 并停止，绝不误报成功）。
+  - `open_app`：`openApp` 优先启动/激活 Mac 应用（`app` 可能是中文名如「备忘录/访达/计算器/浏览器/Safari」或英文名，做常见中英文映射到 Mac 应用名/bundleId），找不到再尝试聚焦同名窗口，`http(s)://` URL 优先直接 `NSWorkspace.open`；sleep 0.18s；成功 `detail` 为 `open:<app>` 或 `focus_existing:...`，失败时抛错（`open_app_failed:` / `open_url_failed:`，返回 `ok:false`）。
   - `wait`：`ms` 默认 400 并 clamp 到 40..1200，可中断等待（检查 `abortFlag`），`detail` 为 `wait:<ms>ms`。
   - `click`：平滑移动鼠标到 `(px,py)` → 左键 down/up → sleep 0.05s，`detail` `click(px,py)`。
   - `double_click`：移动 → 左键两次点击（间隔约 0.03s）→ sleep 0.06s，`detail` `dblclick(px,py)`。
   - `right_click`：移动 → 右键 down/up → sleep 0.06s，`detail` `rclick(px,py)`。
-  - `type`：`click_first` 默认 true 且仅当 `(x_n,y_n) != (500,500)` 时先点击；若 `clear == true` 先按 `cmd+a` 再 `backspace`；用 `CGEvent` Unicode 字符串直接输入 `text`（不走键盘布局映射，确保中文无 IME 乱码）；`press_enter` 为 true 时按回车；sleep 0.025s，`detail` `type:<前20字>`。
+  - `type`：`click_first` 默认 true 且 `x,y` 均非 nil 时先点击目标点（`(500,500)` 为正常坐标，无魔法哨兵）；点击后轮询确认前台 App 焦点位于文本输入 role（`AXTextField`/`AXTextArea`/`AXComboBox`/`AXSearchField`）或 `isEditable` 元素，未确认立即抛错（`focus_not_input:`）且绝不发送 `cmd+a`/`backspace`/文字/回车；确认后若 `clear == true` 先复查焦点再按 `cmd+a` + `backspace`，再复查焦点用 `CGEvent` Unicode 字符串输入 `text`（显式清空修饰键 flags）；`press_enter` 为 true 时再复查焦点后按回车；`detail` 为 `type@px,py:<前20字>`（有点击）或 `type:focus-ok:<前20字>`（无点击）。
   - `hotkey`：`keys` 修饰键映射：`cmd`/`command`/`win`/`super` → `.maskCommand`；`option`/`alt`/`opt` → `.maskAlternate`；`ctrl`/`control` → `.maskControl`；`shift` → `.maskShift`。普通键支持 `enter`/`return`、`esc`/`escape`、`tab`、`space`、`backspace`/`delete`、`forward_delete`、`up`/`down`/`left`/`right`、`home`/`end`、`pageup`/`pagedown`、`a`-`z`、`0`-`9`、`f1`-`f12` 等。sleep 0.06s，`detail` `hotkey:<k1+k2>`。
   - `scroll`：`dy` 默认 -400，约定 **`dy < 0` 向下滚动，`dy > 0` 向上滚动**（与 Windows 原版 `MOUSEEVENTF_WHEEL data=dy` 一致），`CGEvent` 的 `wheel1` 符号据此换算（例如 `wheel1 = Int32(dy / 40)` 或按 pixel/line 对应换算，在代码注释写明换算依据）；sleep 0.06s，`detail` `scroll:<dy>`。
   - `bg_subtask`（Core `SessionEngine` 处理，调 `SubtaskRunning`）：`cmd` 非空时 `submit(title: cmd 摘要前36字, command: cmd)`，`detail` 加 `bg_subtask:<title>(<tid>)`。
