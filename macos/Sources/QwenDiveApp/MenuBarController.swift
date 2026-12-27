@@ -117,6 +117,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         _ = addItem("仅标注画圈不执行", action: #selector(onToggleAnnotateOnly), stateValue: state.annotateOnly ? .on : .off)
         _ = addItem("语音播报", action: #selector(onToggleVoiceReply), stateValue: state.voiceReplyEnabled ? .on : .off)
+        _ = addItem("提示音效", action: #selector(onToggleFeedbackSound), stateValue: FeedbackSoundPlayer.shared.isEnabled ? .on : .off)
         _ = addItem("声纹门禁", action: #selector(onToggleVoiceprint), stateValue: state.voiceprintEnabled ? .on : .off)
         _ = addItem("重置声纹学习", action: #selector(onResetVoiceprint))
         menu.addItem(.separator())
@@ -147,6 +148,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func onToggleAnnotateOnly() { actions.onAnnotateOnly(!state.annotateOnly) }
     @objc private func onToggleVoiceReply() { actions.onVoiceReply(!state.voiceReplyEnabled) }
+
+    @objc private func onToggleFeedbackSound() {
+        let next = !FeedbackSoundPlayer.shared.isEnabled
+        FeedbackSoundPlayer.shared.isEnabled = next
+        if next { FeedbackSoundPlayer.shared.play(.wake, force: true) }
+        rebuildMenuItems()
+    }
     @objc private func onToggleVoiceprint() { actions.onVoiceprint(!state.voiceprintEnabled) }
     @objc private func onResetVoiceprint() { actions.onResetVoiceprint() }
     @objc private func onToggleRedPen() { actions.onToggleRedPen() }

@@ -27,6 +27,21 @@ final class SpeechSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         lock.unlock()
     }
 
+    // Prefer Eloquence neural-prosody voices (Flo / Shelley) directly available to third-party apps:
+    // verified on-device to render/play cleanly with natural pacing, unlike legacy compact Tingting.
+    // (Siri voices are hidden/blocked by macOS entitlement checks for 3rd-party binaries.)
+    private func preferredVoice(for language: String) -> AVSpeechSynthesisVoice? {
+        let target = language.isEmpty ? "zh-CN" : language
+        if target.hasPrefix("zh") {
+            for id in ["com.apple.eloquence.zh-CN.Flo", "com.apple.eloquence.zh-CN.Shelley"] {
+                if let v = AVSpeechSynthesisVoice(identifier: id) { return v }
+            }
+        }
+        let installed = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == target }
+        if let natural = installed.filter({ $0.quality.rawValue >= 2 }).first { return natural }
+        return AVSpeechSynthesisVoice(language: target) ?? AVSpeechSynthesisVoice(language: "zh-CN")
+    }
+
     func speak(_ text: String, voiceLanguage: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -34,8 +49,12 @@ final class SpeechSpeaker: NSObject, AVSpeechSynthesizerDelegate {
             guard let self = self else { return }
             let s = self.synthOnMain()
             let utterance = AVSpeechUtterance(string: trimmed)
-            utterance.voice = AVSpeechSynthesisVoice(language: voiceLanguage) ?? AVSpeechSynthesisVoice(language: "zh-CN")
-            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+            utterance.voice = self.preferredVoice(for: voiceLanguage)
+            // Slightly brisker and cleaner than default 0.5; avoids dragging robotic pacing.
+            utterance.rate = 0.54
+            utterance.pitchMultiplier = 1.02
+            utterance.preUtteranceDelay = 0.02
+            utterance.postUtteranceDelay = 0.05
             utterance.volume = 0.95
             s.speak(utterance)
         }

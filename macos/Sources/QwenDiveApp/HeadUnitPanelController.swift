@@ -22,7 +22,8 @@ enum IslandMetrics {
     static let activeHeight: CGFloat = 38
     static let expandedWidth: CGFloat = 412
     static let expandedHeight: CGFloat = 80
-    static let notchGapBelowChin: CGFloat = 4
+    static let notchGapBelowChin: CGFloat = 0
+    static let notchWingWidth: CGFloat = 104
     static let fallbackTopInset: CGFloat = 38
     static let fallbackCompactWidth: CGFloat = 248
     static let fallbackCompactHeight: CGFloat = 32
@@ -43,16 +44,27 @@ enum IslandMetrics {
         switch mode {
         case .compact:
             if isNotch {
-                return (CGSize(width: max(120, notchWidth - 2), height: notchHeight + compactExtraHeight), 0)
+                // Seamlessly inside physical notch bounds (y=0..notchHeight); zero pixels below chin.
+                return (CGSize(width: max(120, notchWidth), height: notchHeight), 0)
             }
             return (CGSize(width: fallbackCompactWidth, height: fallbackCompactHeight), fallbackTopInset)
         case .active:
-            let top = isNotch ? (notchHeight + notchGapBelowChin) : fallbackTopInset
-            return (CGSize(width: activeWidth, height: activeHeight), top)
+            if isNotch {
+                // Notch-integrated wings: same height as physical notch, widens sideways around camera cutout.
+                return (CGSize(width: notchWidth + notchWingWidth * 2, height: notchHeight), 0)
+            }
+            return (CGSize(width: activeWidth, height: activeHeight), fallbackTopInset)
         case .expanded:
+            if isNotch {
+                if hasApproval {
+                    // Approval panel hugs notch chin with ZERO gap (seamless black continuation).
+                    return (CGSize(width: expandedWidth, height: approvalHeight(for: approvalSummary)), notchHeight)
+                }
+                // Never drop an input card below notch: non-approval expanded renders as wider notch wings.
+                return (CGSize(width: notchWidth + notchWingWidth * 2, height: notchHeight), 0)
+            }
             let h = hasApproval ? approvalHeight(for: approvalSummary) : expandedHeight
-            let top = isNotch ? (notchHeight + notchGapBelowChin) : fallbackTopInset
-            return (CGSize(width: expandedWidth, height: h), top)
+            return (CGSize(width: hasApproval ? expandedWidth : activeWidth, height: h), fallbackTopInset)
         }
     }
 }
@@ -62,12 +74,20 @@ struct HeadUnitActions {
     var onSubmitText: (String) -> Void
     var onStop: () -> Void
     var onApprove: (Bool) -> Void
+    var onOpenConsole: () -> Void = {}
 }
 
 enum IslandDisplayMode: String {
     case compact
     case active
     case expanded
+}
+
+enum IslandMotion {
+    static let duration: CFTimeInterval = 0.32
+    static let curve = Animation.timingCurve(0.2, 0.85, 0.25, 1.0, duration: 0.32)
+    static let caCurve = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1.0)
+    static let viewTransition = AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .top))
 }
 
 final class HeadUnitUIState: ObservableObject {
@@ -106,11 +126,12 @@ private enum IslandPalette {
 private struct WaveformBars: View {
     let level: Float
     let color: Color
+    @State private var smoothLevel: Float = 0
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.05)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            let lv = min(1.0, max(0.0, Double(level)))
+            let lv = min(1.0, max(0.0, Double(smoothLevel)))
             HStack(spacing: 2.5) {
                 ForEach(0..<5, id: \.self) { i in
                     let gains: [Double] = [0.68, 0.92, 1.0, 0.86, 0.62]
@@ -128,6 +149,9 @@ private struct WaveformBars: View {
             .frame(width: 23, height: 22, alignment: .center)
         }
         .frame(width: 23, height: 22)
+        .onChange(of: level) { _, newValue in
+            withAnimation(.linear(duration: 0.12)) { smoothLevel = newValue }
+        }
     }
 }
 
@@ -184,16 +208,15 @@ struct HeadUnitView: View {
         Group {
             if ui.usesNotchPosition && ui.mode == .compact {
                 notchCompactBody
+                    .transition(.opacity)
+            } else if ui.usesNotchPosition && state.approval == nil {
+                // All non-approval notch states stay INSIDE the notch-height wing band (never a card below).
+                notchWingContent
+                    .transition(.opacity)
             } else if ui.usesNotchPosition {
-                if ui.mode == .active {
-                    activeContent
-                        .background(Capsule().fill(IslandPalette.notchBlack))
-                        .clipShape(Capsule())
-                } else {
-                    expandedContent
-                        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(IslandPalette.notchBlack))
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                }
+                expandedContent
+                    .background(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 14, bottomTrailingRadius: 14, topTrailingRadius: 0, style: .continuous).fill(IslandPalette.notchBlack))
+                    .transition(.opacity)
             } else {
                 // Fallback below the menu bar: unified dark rounded capsule/card style.
                 if ui.mode == .compact {
@@ -201,21 +224,25 @@ struct HeadUnitView: View {
                         .background(Capsule().fill(IslandPalette.floatingFill))
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+                        .transition(IslandMotion.viewTransition)
                 } else if ui.mode == .active {
                     activeContent
                         .background(Capsule().fill(IslandPalette.floatingFill))
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+                        .transition(IslandMotion.viewTransition)
                 } else {
                     expandedContent
                         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(IslandPalette.floatingFill))
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+                        .transition(IslandMotion.viewTransition)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: ui.mode == .expanded ? .top : .center)
-        .animation(.easeOut(duration: 0.2), value: ui.mode)
+        .animation(IslandMotion.curve, value: ui.mode)
+        .animation(.easeInOut(duration: 0.25), value: state.serverState)
         .onAppear {
             withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
                 breathe = true
@@ -249,29 +276,65 @@ struct HeadUnitView: View {
         }
     }
 
-    // Compact notch mode: black bar sits fully inside the physical notch black area;
-    // only a tiny breathing status LED floats just below the notch chin.
+    private func notchTopFlushShape(_ radius: CGFloat) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: radius, bottomTrailingRadius: radius, topTrailingRadius: 0, style: .continuous)
+    }
+
+    // Compact notch mode: pure-black notch fill with top corners flush to screen top and tiny LED INSIDE chin.
     private var notchCompactBody: some View {
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: IslandMetrics.compactCornerRadius, style: .continuous)
+            Rectangle()
                 .fill(IslandPalette.notchBlack)
-                .frame(width: max(120, ui.notchWidth - 2), height: ui.notchHeight)
-            ZStack {
-                Circle()
-                    .fill(dotColor.opacity(breathe ? 0.10 : 0.26))
-                    .frame(width: 12, height: 12)
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: IslandMetrics.ledDotSize, height: IslandMetrics.ledDotSize)
-                    .shadow(color: dotColor.opacity(0.55), radius: 2.5)
-            }
-            .opacity(breathe ? 0.55 : 1.0)
-            .padding(.top, ui.notchHeight + 1.5 - 3.75)
+                .frame(width: max(120, ui.notchWidth), height: ui.notchHeight)
+            Circle()
+                .fill(dotColor.opacity(breathe ? 0.65 : 1.0))
+                .frame(width: IslandMetrics.ledDotSize, height: IslandMetrics.ledDotSize)
+                .shadow(color: dotColor.opacity(0.5), radius: 2.0)
+                .padding(.top, max(0, ui.notchHeight - 9))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
-        .onTapGesture { ui.onExpandRequest?(true) }
-        .help("QwenDive：悬停或点击展开")
+        .onTapGesture { actions.onOpenConsole() }
+        .help("QwenDive：点击打开控制台")
+    }
+
+    // Notch-wing active/expanded view: same height as notch (y=0..notchHeight).
+    // Left wing shows dot + smooth waveform; center camera cutout stays clear; right wing shows short status title.
+    private var notchWingContent: some View {
+        let wingW = IslandMetrics.notchWingWidth
+        let gapW = max(0, ui.notchWidth - 2)
+        return ZStack {
+            notchTopFlushShape(10)
+                .fill(IslandPalette.notchBlack)
+            HStack(spacing: 0) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 4.5, height: 4.5)
+                    WaveformBars(level: state.voiceLevel, color: waveformColor)
+                        .scaleEffect(0.78)
+                        .frame(width: 19, height: 18)
+                        .allowsHitTesting(false)
+                }
+                .frame(width: wingW, alignment: .center)
+
+                Spacer()
+                    .frame(width: gapW)
+                    .allowsHitTesting(false)
+
+                Text(displayTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .fixedSize()
+                    .contentTransition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: displayTitle)
+                    .frame(width: wingW, alignment: .center)
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { actions.onOpenConsole() }
+        .help("QwenDive：点击查看详情或在控制台输入指令")
     }
 
     private var fallbackCompactContent: some View {
@@ -307,12 +370,16 @@ struct HeadUnitView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white)
                     .fixedSize()
-                Text(displayCaption)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(IslandPalette.captionText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentTransition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: displayTitle)
+                if !displayCaption.isEmpty && displayCaption != displayTitle {
+                    Text(displayCaption)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(IslandPalette.captionText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture { ui.onExpandRequest?(true) }
@@ -369,6 +436,8 @@ struct HeadUnitView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white)
                 .fixedSize()
+                .contentTransition(.opacity)
+                .animation(.easeInOut(duration: 0.2), value: displayTitle)
             if state.approval?.sensitive == true {
                 Text("敏感")
                     .font(.system(size: 10, weight: .medium))
@@ -811,8 +880,8 @@ final class HeadUnitWindowController: NSObject {
 
         if animated {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.26
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.duration = IslandMotion.duration
+                context.timingFunction = IslandMotion.caCurve
                 context.allowsImplicitAnimation = true
                 panel.animator().setFrame(t, display: true)
             }
@@ -829,6 +898,13 @@ final class HeadUnitWindowController: NSObject {
         applyLayout(animated: animated)
     }
 
+    private func setMode(_ next: IslandDisplayMode) {
+        guard uiState.mode != next else { return }
+        withAnimation(IslandMotion.curve) {
+            uiState.mode = next
+        }
+    }
+
     private func handleStateChange() {
         applyStateTransition()
         applyLayout(animated: true)
@@ -840,7 +916,7 @@ final class HeadUnitWindowController: NSObject {
             if !wasApprovalPresent { lastInteractionDate = now }
             wasApprovalPresent = true
             if uiState.mode != .expanded {
-                uiState.mode = .expanded
+                setMode(.expanded)
             }
             return
         }
@@ -849,7 +925,7 @@ final class HeadUnitWindowController: NSObject {
             wasApprovalPresent = false
             if uiState.mode == .expanded, uiState.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !uiState.inputFocused {
                 lastActiveSignalDate = state.sessionActive ? now : lastActiveSignalDate
-                uiState.mode = restingMode(now: now)
+                setMode(restingMode(now: now))
                 return
             }
             lastInteractionDate = now
@@ -882,11 +958,11 @@ final class HeadUnitWindowController: NSObject {
 
     private func evaluateMode() {
         if isPreviewExpanded {
-            if uiState.mode != .expanded { uiState.mode = .expanded }
+            if uiState.mode != .expanded { setMode(.expanded) }
             return
         }
         if state.approval != nil {
-            if uiState.mode != .expanded { uiState.mode = .expanded }
+            if uiState.mode != .expanded { setMode(.expanded) }
             return
         }
 
@@ -905,7 +981,7 @@ final class HeadUnitWindowController: NSObject {
                 && uiState.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if canAutoCollapse && now.timeIntervalSince(lastInteractionDate) >= 9.0 {
                 lastInteractionDate = .distantPast
-                uiState.mode = restingMode(now: now)
+                setMode(restingMode(now: now))
             }
             return
         }
@@ -915,7 +991,7 @@ final class HeadUnitWindowController: NSObject {
             target = .compact
         }
         if uiState.mode != target {
-            uiState.mode = target
+            setMode(target)
         }
     }
 
@@ -931,7 +1007,7 @@ final class HeadUnitWindowController: NSObject {
             let item = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 guard self.isHovering, self.panel.isVisible, self.uiState.mode == .compact, self.state.approval == nil else { return }
-                self.expandInteractive(focusInput: false)
+                self.setMode(.active)
             }
             hoverExpandItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: item)
@@ -942,10 +1018,10 @@ final class HeadUnitWindowController: NSObject {
                 guard let self else { return }
                 guard !self.isHovering, self.panel.isVisible, self.state.approval == nil else { return }
                 guard !self.uiState.inputFocused,
-                      self.uiState.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      self.uiState.mode == .expanded,
+                      self.state.approval == nil,
+                      self.uiState.mode != .compact,
                       !self.isPreviewExpanded else { return }
-                self.collapseToCompact()
+                self.setMode(self.restingMode(now: Date()))
             }
             hoverCollapseItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: item)
@@ -956,7 +1032,7 @@ final class HeadUnitWindowController: NSObject {
         lastInteractionDate = Date()
         suppressActiveUntil = .distantPast
         if uiState.mode != .expanded {
-            uiState.mode = .expanded
+            setMode(.expanded)
         } else {
             applyLayout(animated: true)
         }
@@ -974,7 +1050,7 @@ final class HeadUnitWindowController: NSObject {
         suppressActiveUntil = Date().addingTimeInterval(8.0)
         suppressedServerState = state.serverState
         if uiState.mode != .compact {
-            uiState.mode = .compact
+            setMode(.compact)
         }
     }
 
@@ -1041,17 +1117,21 @@ private final class IslandPreviewBackdropView: NSView {
                 withAttributes: menuAttrs
             )
 
-            // Simulated physical hardware notch: 179 x 32 pure #000000.
+            // Simulated physical hardware notch: 179 x 32 pure #000000 + camera/sensor circles.
             let notchRect = NSRect(x: (canvasWidth - 179) / 2, y: rowTop, width: 179, height: 32)
             NSColor(calibratedRed: 0, green: 0, blue: 0, alpha: 1).setFill()
             NSBezierPath(rect: notchRect).fill()
+            NSColor(calibratedWhite: 0.05, alpha: 1.0).setFill()
+            for cx in [notchRect.midX - 20, notchRect.midX + 20] {
+                NSBezierPath(ovalIn: NSRect(x: cx - 12, y: notchRect.minY + 4, width: 24, height: 24)).fill()
+            }
 
             // Row label placed far to the bottom-left, away from the island.
             let labels = [
-                "A · 紧凑隐形态（融入物理刘海 + 4.5pt 呼吸状态灯）",
-                "B · 活跃胶囊态（304 x 38 Capsule · 实时字幕优先 · 电平声波）",
-                "C · 交互展开态（412 x 80 · 紧凑两行 + 图标按钮）",
-                "C · 审批态（紧凑 summary + 2pt 倒计时条 + 小胶囊按钮）",
+                "A · 刘海常态（纯黑融入物理刘海 · 下巴内侧微灯）",
+                "B · 刘海内活跃态（同刘海高度 · 左翼声纹 / 右翼状态 · 避开摄像头）",
+                "C · 刘海内展开态（同刘海高度 · 不再向下掉卡片）",
+                "C · 审批态（紧贴刘海下巴 · 无白缝一体延伸）",
             ]
             let labelAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 13, weight: .medium),

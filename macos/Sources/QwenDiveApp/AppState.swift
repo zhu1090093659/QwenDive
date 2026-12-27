@@ -30,7 +30,7 @@ final class AppState: ObservableObject {
     @Published var listenMode: String = "smart"
     @Published var safetyMode: String = "smart"
     @Published var annotateOnly: Bool = false
-    @Published var voiceReplyEnabled: Bool = false
+    @Published var voiceReplyEnabled: Bool = true
     @Published var redPenMode: Bool = false
     @Published var showHeadUnit: Bool = true
     @Published var logs: [LogEntry] = []

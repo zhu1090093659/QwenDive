@@ -490,4 +490,29 @@ final class SessionSafetyTests: XCTestCase {
         wait(for: [exp], timeout: 3.0)
         env.engine.stop()
     }
+
+    func testFailureSpeaksConciseReasonWhenVoiceReplyEnabledAndDiscardsFakeReply() {
+        let env = makeEnv()
+        env.engine.setVoiceReplyEnabled(true)
+        env.engine.start()
+        env.engine.setSessionActive(true)
+        env.platform.foregroundTitle = "Google Chrome | B站"
+        env.engine.submitText("往输入框打字")
+        env.platform.onExecute = { action, _ in
+            if action.act == "type" {
+                throw NSError(domain: "SafetyTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "focus_not_input: 测试焦点非输入框"])
+            }
+            return "\(action.act):ok"
+        }
+
+        let execExp = expectExecResult(env.transport, reqId: "b-fail-voice", description: "failed batch voice hint")
+        env.transport.onEvent?(.execBatch(reqId: "b-fail-voice", mode: "fast", actions: [ExecAction(act: "type", text: "abc")]))
+        env.transport.onEvent?(.speakText(turnId: 1, text: "好的"))
+        wait(for: [execExp], timeout: 3.0)
+
+        XCTAssertFalse(env.platform.spokenTexts.contains("好的"), "fake success reply must never be spoken")
+        XCTAssertTrue(env.platform.spokenTexts.contains("没找到输入框，已停下"), "spoken failure reason missing: \(env.platform.spokenTexts)")
+        XCTAssertTrue(env.recorder.states.contains { $0.0 == "listening" && $0.1 == "这步没做成，已安全停下" })
+        env.engine.stop()
+    }
 }

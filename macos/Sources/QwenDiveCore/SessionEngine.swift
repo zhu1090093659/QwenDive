@@ -1090,11 +1090,25 @@ public final class SessionEngine: SessionControlling {
             let isAbort = result.error == "已急停"
             if !isAbort {
                 callbacks.onState("listening", "这步没做成，已安全停下")
+                if withLock({ _settings.voiceReplyEnabled }) {
+                    let hint = Self.failureSpokenHint(for: result.error ?? "")
+                    withLock { _currentSpeakingText = hint }
+                    platform.speak(hint)
+                }
             }
             if let reply = pendingReply, !reply.isEmpty {
                 callbacks.onLog("[动作未完成] 已丢弃批次期间的回复「\(reply)」：\(result.error ?? "未知错误")")
             }
         }
+    }
+
+    static func failureSpokenHint(for errorText: String) -> String {
+        if errorText.contains("focus_not_input") { return "没找到输入框，已停下" }
+        if errorText.contains("focus_not_found") { return "没找到目标窗口，已停下" }
+        if errorText.contains("open_app_failed") || errorText.contains("open_url_failed") { return "打开没成功，已停下" }
+        if errorText.contains("坐标环境") { return "窗口位置不可靠，已停下" }
+        if errorText.contains("前台") || errorText.contains("切换") { return "窗口切换了，已安全停下" }
+        return "这步没做成，已停下"
     }
 
     private func handleSpeakTextOnQueue(_ txt: String) {

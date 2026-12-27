@@ -314,7 +314,8 @@ public struct AppConfig: Equatable {
     }
 
     public static func load(from path: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) -> AppConfig {
-        var cfg = AppConfig(modelsDir: defaultModelsDir())
+        // Voice reply defaults ON at the persisted-config layer; explicit false in config.json is respected.
+        var cfg = AppConfig(modelsDir: defaultModelsDir(), voiceReplyEnabled: true)
         let url: URL
         if let path { url = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath) }
         else { url = defaultConfigURL() }

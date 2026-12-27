@@ -201,7 +201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onToggleActive: { [weak self] in self?.toggleSessionActive() },
                 onSubmitText: { [weak self] text in self?.submitTextFromUI(text) },
                 onStop: { [weak self] in self?.triggerStopAll() },
-                onApprove: { [weak self] approved in self?.decideApproval(approved) }
+                onApprove: { [weak self] approved in self?.decideApproval(approved) },
+                onOpenConsole: { [weak self] in self?.consoleController.showWindow() }
             )
         )
 
@@ -281,6 +282,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.overlayController.updateSession(state: state, active: self.sessionEngine.sessionActive)
                 if prevState != state {
                     self.logger.log("会话状态：\(state)（\(caption)）")
+                }
+                if state == "listening", prevState == "sleeping", self.appState.sessionActive {
+                    FeedbackSoundPlayer.shared.play(.wake)
+                } else if state == "listening", caption.contains("这步没做成") || caption.contains("已安全停下"), !self.sessionEngine.settings.voiceReplyEnabled {
+                    FeedbackSoundPlayer.shared.play(.error)
                 }
             }
         }
@@ -442,6 +448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func triggerStopAll() {
+        FeedbackSoundPlayer.shared.play(.stop)
         sessionEngine.triggerStop()
         overlayController.clearTransientOverlays()
         hideApproval()
