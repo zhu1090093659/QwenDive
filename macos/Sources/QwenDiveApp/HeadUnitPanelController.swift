@@ -23,7 +23,7 @@ enum IslandMetrics {
     static let expandedWidth: CGFloat = 412
     static let expandedHeight: CGFloat = 80
     static let notchGapBelowChin: CGFloat = 0
-    static let notchWingWidth: CGFloat = 104
+    static let notchWingWidth: CGFloat = 52
     static let fallbackTopInset: CGFloat = 38
     static let fallbackCompactWidth: CGFloat = 248
     static let fallbackCompactHeight: CGFloat = 32
@@ -325,7 +325,8 @@ struct HeadUnitView: View {
                 Text(displayTitle)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(.white)
-                    .fixedSize()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .contentTransition(.opacity)
                     .animation(.easeInOut(duration: 0.2), value: displayTitle)
                     .frame(width: wingW, alignment: .center)
