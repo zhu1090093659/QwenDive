@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-// Short synthesized feedback cues (0.07-0.13s, strictly below VAD min-speech duration; defaults OFF).
+// Short synthesized feedback cues (0.07-0.13s, strictly below VAD min-speech duration; defaults ON).
 final class FeedbackSoundPlayer {
     enum Cue: String { case wake, error, stop }
 
@@ -20,7 +20,7 @@ final class FeedbackSoundPlayer {
         }
     }
 
-    private init() { enabledStorage = UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? false }
+    private init() { enabledStorage = UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? true }
 
     func play(_ cue: Cue, force: Bool = false) {
         let work = { [weak self] in
