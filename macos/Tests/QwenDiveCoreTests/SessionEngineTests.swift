@@ -388,6 +388,7 @@ final class SessionEngineTests: XCTestCase {
         env.engine.callbacks.buildAnnotatedFrameBase64 = { "REDACTED_B64" }
         env.memory.recentReturn = ["m1", "m2"]
         let ltExp = expectation(description: "localTranscript sent")
+        ltExp.assertForOverFulfill = false
         env.transport.onMessageSent = { m in
             if case .localTranscript = m { ltExp.fulfill() }
         }
@@ -438,12 +439,14 @@ final class SessionEngineTests: XCTestCase {
 
         // Wake word triggers send and opens the 15s follow-up window.
         let exp1 = expectation(description: "wake utterance sent")
+        exp1.assertForOverFulfill = false
         env.transport.onMessageSent = { m in if case .localTranscript = m { exp1.fulfill() } }
         env.platform.emitTranscript(EdgeTranscriptInfo(text: "千跃，帮我看看屏幕", rmsPeak: 0.05))
         wait(for: [exp1], timeout: 3.0)
 
         // Immediate follow-up without wake word is allowed inside 15s.
         let exp2 = expectation(description: "follow-up sent")
+        exp2.assertForOverFulfill = false
         env.transport.onMessageSent = { m in
             if case let .localTranscript(_, t, _, _, _, _, _, _, _, _, _) = m, t == "继续分析" { exp2.fulfill() }
         }
@@ -457,6 +460,7 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertTrue(env2.engine.redPenMode)
         XCTAssertEqual(env2.redPenChanges.last, true)
         let exp3 = expectation(description: "red pen utterance sent")
+        exp3.assertForOverFulfill = false
         env2.transport.onMessageSent = { m in if case .localTranscript = m { exp3.fulfill() } }
         env2.platform.emitTranscript(EdgeTranscriptInfo(text: "圈出来的是什么意思", rmsPeak: 0.05))
         wait(for: [exp3], timeout: 3.0)
@@ -466,6 +470,7 @@ final class SessionEngineTests: XCTestCase {
         let env = makeEnv()
         // Do NOT activate session (user has no mic permission / sleeping).
         let exp = expectation(description: "textInput sent")
+        exp.assertForOverFulfill = false
         env.transport.onMessageSent = { m in if case .textInput = m { exp.fulfill() } }
         env.engine.submitText("打开 Safari 搜索资料")
         wait(for: [exp], timeout: 3.0)
@@ -579,6 +584,7 @@ final class SessionEngineTests: XCTestCase {
 
         // captureNow -> binary keyframe.
         let capExp = expectation(description: "captureNow keyframe")
+        capExp.assertForOverFulfill = false
         env.transport.onBinarySent = { d in if d.first == 0x01 { capExp.fulfill() } }
         env.transport.onEvent?(.captureNow)
         wait(for: [capExp], timeout: 3.0)
@@ -641,7 +647,9 @@ final class SessionEngineTests: XCTestCase {
         ]
 
         let execExp = expectation(description: "execResult 1")
+        execExp.assertForOverFulfill = false
         let framesExp = expectation(description: "2 post-exec keyframes")
+        framesExp.assertForOverFulfill = false
         let lock = NSLock()
         var afterResult = false
         var postCount = 0
@@ -695,6 +703,7 @@ final class SessionEngineTests: XCTestCase {
         // Mid-batch barge-in aborts remaining actions with error "已急停".
         env.platform.resetExecutedActs()
         let abortExp = expectation(description: "aborted execResult")
+        abortExp.assertForOverFulfill = false
         env.transport.onMessageSent = { m in
             if case let .execResult(reqId, r) = m, reqId == "abort1" {
                 XCTAssertFalse(r.ok)

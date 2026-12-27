@@ -124,6 +124,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         _ = addItem("红笔圈选切换 (Option+D)", action: #selector(onToggleRedPen), stateValue: state.redPenMode ? .on : .off)
         _ = addItem("立即急停", action: #selector(onStop))
         _ = addItem("显示 / 隐藏悬浮状态条", action: #selector(onToggleHeadUnit), stateValue: state.showHeadUnit ? .on : .off)
+        let islandOn = UserDefaults.standard.object(forKey: "qwendive.dynamicIslandMode") as? Bool ?? true
+        _ = addItem("刘海灵动岛模式", action: #selector(onToggleDynamicIslandMode), stateValue: islandOn ? .on : .off)
         menu.addItem(.separator())
 
         _ = addItem("打开控制台", action: #selector(onOpenConsole), key: "c")
@@ -150,6 +152,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func onToggleRedPen() { actions.onToggleRedPen() }
     @objc private func onStop() { actions.onStop() }
     @objc private func onToggleHeadUnit() { actions.onToggleHeadUnit() }
+
+    @objc private func onToggleDynamicIslandMode() {
+        let current = UserDefaults.standard.object(forKey: "qwendive.dynamicIslandMode") as? Bool ?? true
+        let next = !current
+        UserDefaults.standard.set(next, forKey: "qwendive.dynamicIslandMode")
+        NotificationCenter.default.post(name: NSNotification.Name("QwenDiveDynamicIslandModeChanged"), object: nil)
+    }
     @objc private func onOpenConsole() { actions.onOpenConsole() }
     @objc private func onOpenPermissions() { actions.onOpenPermissions() }
     @objc private func onQuit() { actions.onQuit() }

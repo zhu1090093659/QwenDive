@@ -98,3 +98,10 @@ open /Users/zcl/code/work/QwenDive/macos/build/QwenDive.app
 - `AXPress` 优先路径对支持 `AXPress` 的原生 Cocoa / 网页按钮最稳；对自绘 Canvas、游戏界面等不暴露 AX 的区域会自动回退到物理鼠标坐标点击，此时精度取决于模型的视觉定位。
 - 客户端未做系统级扬声器回声消除（AEC）。默认静音播报或佩戴耳机无影响；若开启外放语音播报又需要频繁边播边打断，后续可引入 `AVAudioEngine` VoiceProcessingIO。
 - Strata 当前为单并发（`parallel=1`）FIFO 推理，规划循环与讲解请求同时到达时会排队依次生成，属于正常现象。
+
+## 准确率与响应速度专项优化（2026-12-27）
+
+- 键盘输入时序（`ActionPerformer.swift`）：`postHotkey` 确保所有修饰键 keyUp 发出并追加 20ms settle；`type` 在物理点击前做轻量 AX 输入框聚焦辅助（不使用 AXPress），点击后等待 120ms 焦点稳定；`clear:true` 按 `cmd+a` → 40ms → `backspace` → 40ms 清空；文本按 Character 边界切分为不超过 16 字符的小批注入（批间 15ms），注完等待 60ms 再回车，回车后等待 120ms，全程检查 `abortFlag`。
+- 中文 URL 直达（`PlatformPureHelpers.swift` / `ActionPerformer.swift`）：`open_app` 遇到含中文或空格的 http(s) URL 时，先保留 `:/?&=%+#` 等结构字符做百分号编码，再用 `NSWorkspace.shared.open` 打开并以 `/usr/bin/open` 兜底。
+- 网关规划提速与搜索准确性（`server/gateway.py`）：Mac 提示词要求 FAST 单步任务只输出必需字段（`addressed/done/sensitive/speak/actions`），搜索合并为单次 `type(clear:true, press_enter:true)` 原子批处理，严禁把 `UIA_CONTROLS` / 截图中的默认推荐词、占位提示当作 `text`；`max_tokens` fast 由 360 降到 220、plan 由 580 降到 480；修复省略 `plan` 时旧 `goal_plan` 账本误压 `done` 的守卫缺陷，并收紧 `_is_compound_goal` 对单目标搜索（含「再见」「并蒂莲」等词）的误判。
+- 碎片语音门控（`server/voice_pipeline.py`）：`fast_addressee_screen` 在 smart 非追问、非通话场景下忽略去标点不超过 7 字且无动作/交互信号词的纯名词短语碎片（如「我的谷歌浏览器。」），不误伤停止/确认/取消/打开浏览器/回到首页等短指令与追问场景。

@@ -122,8 +122,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
 
+    private let launchUptime = ProcessInfo.processInfo.systemUptime
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        consoleController?.showWindow()
+        // Avoid popping the console right after `open` launches the app; only explicit reopen later.
+        if ProcessInfo.processInfo.systemUptime - launchUptime > 4.0 {
+            consoleController?.showWindow()
+        }
         return true
     }
 
