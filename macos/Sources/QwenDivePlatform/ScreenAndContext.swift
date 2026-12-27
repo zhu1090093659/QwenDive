@@ -221,8 +221,15 @@ enum WindowContextCollector {
             visited += 1
             let role = axString(el, kAXRoleAttribute) ?? "", nextWeb = inWeb || role == "AXWebArea"
             if !role.isEmpty && role != "AXWebArea" && !AXRoleMapper.isContainerRole(role) && !AXRoleMapper.shouldSkipAlways(role: role) {
-                let rawName = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].lazy.compactMap { axString(el, $0) }.map { collapseSpaces($0, maxChars: 48) }.first { !$0.isEmpty } ?? ""
+                var rawName = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute].lazy.compactMap { axString(el, $0) }.map { collapseSpaces($0, maxChars: 48) }.first { !$0.isEmpty } ?? ""
                 let t = AXRoleMapper.typeCode(forAXRole: role)
+                if rawName.isEmpty && t != "Input" && t != "UI" {
+                    for ch in axArray(el, kAXChildrenAttribute).prefix(2) {
+                        if let s = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].lazy.compactMap({ axString(ch, $0) }).map({ collapseSpaces($0, maxChars: 48) }).first(where: { !$0.isEmpty }) {
+                            rawName = s; break
+                        }
+                    }
+                }
                 let ok = (t == "UI") ? (!rawName.isEmpty && (AXRoleMapper.isOtherInteractiveRole(role) || axActionable(el))) : (!rawName.isEmpty || t == "Input")
                 if ok, let (pos, size) = axPointSize(el), MacCoords.isMainScreenVisible(pos: pos, size: size, screenW: Double(screenW), screenH: Double(screenH)) {
                     let (nx, ny) = MacCoords.normalizedCenter(pos: pos, size: size, screenW: Double(screenW), screenH: Double(screenH))

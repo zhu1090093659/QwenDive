@@ -397,9 +397,26 @@ class JevGatewayRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sess.history)
 
     async def test_explicit_page_box_not_overridden_by_direct_url(self):
-        sess, _ws = _make_session({
+        # With a unique page input in UIA, explicit page-box search types directly via AX tree (never URL redirect, zero VLM).
+        sess, ws = _make_session({
             "intent": "command", "intent_prob": 0.99, "space": "direct_url", "space_prob": 0.8,
         })
+        ws.on_send = _auto_reply_exec(sess, {"ok": True, "detail": "type@535,185:原神"})
+        planner = AsyncMock()
+        with patch.object(gateway, "_plan_skydive_windows_batch", planner), contextlib.redirect_stdout(io.StringIO()):
+            await sess.dispatch_utterance("用这个搜索框搜原神")
+            await asyncio.wait_for(sess.active_task, timeout=2.0)
+        planner.assert_not_awaited()
+        batches = [m for m in ws.sent if m.get("type") == "exec_batch"]
+        self.assertEqual(len(batches), 1)
+        act = batches[0]["actions"][0]
+        self.assertEqual((act["act"], act["x"], act["y"], act["text"]), ("type", 535, 185, "原神"))
+
+        # When multiple page inputs exist (ambiguous), falls through to planner with default stream_json=False.
+        sess2, _ws2 = _make_session({
+            "intent": "command", "intent_prob": 0.99, "space": "direct_url", "space_prob": 0.8,
+        })
+        sess2.win_ctx["uia"] = _page_uia() + [{"id": 9, "t": "Input", "n": "另一个框", "x": 200, "y": 400}]
         seen = []
 
         async def _planner(**kw):
@@ -409,10 +426,10 @@ class JevGatewayRoutingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gateway, "_plan_skydive_windows_batch", side_effect=_planner), contextlib.redirect_stdout(io.StringIO()):
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("QWENDIVE_STREAM_PLAN", None)
-                await sess.dispatch_utterance("用这个搜索框搜原神")
-                await asyncio.wait_for(sess.active_task, timeout=2.0)
+                await sess2.dispatch_utterance("用这个搜索框搜原神")
+                await asyncio.wait_for(sess2.active_task, timeout=2.0)
         self.assertEqual(seen, [False])  # default run_turn uses json_schema (stream_json=False)
-        self.assertEqual(sess.jev_router.calls[0][0], "用这个搜索框搜原神")
+        self.assertEqual(sess2.jev_router.calls[0][0], "用这个搜索框搜原神")
 
     async def test_exec_ok_false_focus_not_input_suppresses_speak_and_stops(self):
         sess, ws = _make_session({"intent": "fallback"})

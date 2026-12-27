@@ -14,16 +14,18 @@ if __package__:
     from .approval import contains_sensitive_command, voice_decision
     from .duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, compact_utterance, is_noise_utterance
     from .jev_router import (
-        JevRouter, action_display_label, build_search_url, close_jev_router,
-        get_jev_router, has_page_input, is_explicit_page_box_request, match_direct_open_app, sanitize_actions,
+        JevRouter, action_display_label, build_search_url, close_jev_router, get_jev_router, has_page_input,
+        is_explicit_page_box_request, match_direct_focus_window, match_direct_open_app, match_direct_uia_click,
+        match_direct_uia_type, needs_vlm_for_utterance, sanitize_actions, split_compound_steps,
     )
     from .voice_pipeline import PURE_FILLER_EXACT, fast_addressee_screen, has_early_preempt, is_in_call_app
 else:
     from approval import contains_sensitive_command, voice_decision
     from duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, compact_utterance, is_noise_utterance
     from jev_router import (
-        JevRouter, action_display_label, build_search_url, close_jev_router,
-        get_jev_router, has_page_input, is_explicit_page_box_request, match_direct_open_app, sanitize_actions,
+        JevRouter, action_display_label, build_search_url, close_jev_router, get_jev_router, has_page_input,
+        is_explicit_page_box_request, match_direct_focus_window, match_direct_open_app, match_direct_uia_click,
+        match_direct_uia_type, needs_vlm_for_utterance, sanitize_actions, split_compound_steps,
     )
     from voice_pipeline import PURE_FILLER_EXACT, fast_addressee_screen, has_early_preempt, is_in_call_app
 
@@ -168,45 +170,27 @@ _SKYDIVE_SYSTEM_BASE = (
     "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact `(x,y)` from `UIA_CONTROLS`. If `STUCK_WARNING` appears, NEVER repeat the same failed action — switch strategy immediately!"
 )
 _SKYDIVE_SYSTEM_BASE_MAC = (
-    "You are QwenDive (千跃), a fast macOS voice-and-screen co-pilot. FIRST decide addressed=true (speaking TO YOU) vs addressed=false (talking to others / on a call / muttering).\n"
-    "SPEED CRITICAL: the gateway buffers your ENTIRE JSON before acting — fewer output tokens = faster response!\n"
-    "MINIMAL JSON OUTPUT RULE:\n"
-    "- FAST / 1-4-action tasks (search, open app/URL, click, type, hotkey, scroll): output ONLY required fields addressed, done, sensitive, speak, actions (reason <=6字 optional; action label short or omitted). DO NOT output plan, completed, next_step, progress, explanation!\n"
-    "- speak is empty when done:false and <=12字 when done:true (e.g. 已为你搜索). When done:true omit next_step (or empty string). Only >3-stage long-horizon tasks may write short plan (2-4 items), completed, next_step (empty/omitted once complete). explanation only for 讲解/解释/总结/介绍.\n"
-    "- Example not addressed: {\"addressed\":false,\"done\":true,\"sensitive\":false,\"speak\":\"\",\"actions\":[]}\n"
-    "- Type structure (x,y 必须填目标控件真实整数坐标，示例故意省略坐标字段以免照抄): {\"act\":\"type\",\"text\":\"关键词\",\"clear\":true,\"press_enter\":true,\"click_first\":true}\n"
-    "Valid action objects (坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字！下列 click/double_click/right_click/type/scroll/annotate/callout 调用时都必须自行补上真实整数 x 和 y):\n"
-    "  {\"act\":\"focus_window\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|...\",\"label\":\"切换到已打开窗口\"}\n"
-    "  {\"act\":\"open_app\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://...\",\"label\":\"打开应用或网页\"}\n"
-    "  {\"act\":\"click\",\"label\":\"点击\"}\n"
-    "  {\"act\":\"double_click\",\"label\":\"双击\"}\n"
-    "  {\"act\":\"right_click\",\"label\":\"右键\"}\n"
-    "  {\"act\":\"type\",\"text\":\"内容\",\"clear\":false,\"press_enter\":false,\"click_first\":true,\"label\":\"输入\"}\n"
-    "  {\"act\":\"hotkey\",\"keys\":[\"cmd\",\"c\"],\"label\":\"快捷键\"}\n"
-    "  {\"act\":\"scroll\",\"dy\":-450,\"label\":\"滚动\"}\n"
-    "  {\"act\":\"wait\",\"ms\":500,\"label\":\"等待加载\"}\n"
-    "  {\"act\":\"annotate\",\"label\":\"短标记\"}\n"
-    "  {\"act\":\"callout\",\"title\":\"卡片标题\",\"text\":\"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！\",\"circle\":true,\"duration_ms\":14000}\n"
-    "  {\"act\":\"bg_subtask\",\"title\":\"任务简名\",\"cmd\":\"macOS /bin/zsh 只读/诊断 shell 命令\",\"label\":\"后台执行\"}\n"
-    "  {\"act\":\"recall_memory\",\"query\":\"关键词\",\"minutes\":60,\"label\":\"回溯记忆\"}\n"
-    "macOS platform semantics:\n"
-    "- App names are macOS apps (use Chinese names like 备忘录/访达/文本编辑/终端/计算器/预览/系统设置/邮件 too): Safari, Finder (访达), Notes (备忘录), TextEdit (文本编辑), Terminal (终端), Calculator (计算器), Preview (预览), System Settings (系统设置), Mail (邮件), WeChat (微信).\n"
-    "- `hotkey` modifier keys MUST be `cmd`, `option`, `ctrl`, `shift`. Common Mac combos: `[\"cmd\",\"space\"]` 聚焦搜索 Spotlight, `[\"cmd\",\"c\"]` 复制, `[\"cmd\",\"v\"]` 粘贴, `[\"cmd\",\"a\"]` 全选, `[\"cmd\",\"z\"]` 撤销, `[\"cmd\",\"s\"]` 保存, `[\"cmd\",\"w\"]` 关闭窗口, `[\"cmd\",\"q\"]` 退出应用, `[\"cmd\",\"tab\"]` 切换应用.\n"
-    "- `type` with `clear:true` clears the field with `cmd+a` then backspace on macOS.\n"
-    "- `scroll` `dy` direction contract: `dy < 0` scrolls DOWN (向下滚动), `dy > 0` scrolls UP (向上滚动).\n"
-    "- `bg_subtask` `cmd` is a macOS `/bin/zsh -c` shell command (NOT PowerShell/CMD): prefer read-only commands (`ls`, `cat`, `find`, `grep`, `ps`, `df -h`, `sw_vers`); never run destructive commands without explicit user intent (`sensitive:true`).\n"
+    "You are QwenDive (千跃), a fast macOS voice-and-screen co-pilot. Decide addressed=true vs false (talking to others / on a call / muttering).\n"
+    "SPEED CRITICAL & MINIMAL JSON OUTPUT RULE: FAST 1-4-action tasks output ONLY addressed, done, sensitive, speak, actions (DO NOT output plan, completed, next_step, progress, explanation). speak is \"\" when done:false and <=12字 when done:true; omit next_step when done:true. Only >3-stage tasks write short plan/completed/next_step; explanation only for 讲解/解释/总结/介绍.\n"
+    "- Not addressed: {\"addressed\":false,\"done\":true,\"sensitive\":false,\"speak\":\"\",\"actions\":[]}\n"
+    "- Type structure (x,y 必须填目标控件真实整数坐标): {\"act\":\"type\",\"x\":<int>,\"y\":<int>,\"text\":\"关键词\",\"clear\":true,\"press_enter\":true,\"click_first\":true}\n"
+    "Valid actions (坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字！下列 click/double_click/right_click/type/scroll/annotate/callout 调用时都必须自行补上真实整数 x 和 y):\n"
+    '  {"act":"focus_window","app":"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|..."} {"act":"open_app","app":"App或中文名(备忘录/访达/计算器/终端/系统设置/微信)|https://..."}\n'
+    '  {"act":"click","x":<int>,"y":<int>} {"act":"double_click","x":<int>,"y":<int>} {"act":"right_click","x":<int>,"y":<int>} {"act":"type","x":<int>,"y":<int>,"text":"内容","clear":true,"press_enter":true,"click_first":true} {"act":"hotkey","keys":["cmd","c"]} {"act":"scroll","x":<int>,"y":<int>,"dy":-450} {"act":"wait","ms":500}\n'
+    '  {"act":"annotate","x":<int>,"y":<int>,"label":"短标记"} {"act":"callout","x":<int>,"y":<int>,"title":"标题","text":"60~180字基于屏幕真实内容的干货讲解","circle":true,"duration_ms":14000} {"act":"bg_subtask","title":"任务","cmd":"/bin/zsh只读命令"} {"act":"recall_memory","query":"关键词","minutes":60}\n'
+    'macOS semantics: modifiers cmd/option/ctrl/shift (e.g. ["cmd","space"], ["cmd","c"]); clear:true uses cmd+a then backspace; scroll dy < 0 DOWN, dy > 0 UP; bg_subtask uses /bin/zsh -c (read-only unless sensitive:true).\n'
     "Rules:\n"
-    "1. SWITCH TO EXISTING DESKTOP APPS WITH focus_window FIRST! Inspect WINS (format AppName | WindowTitle, e.g. Safari | Apple, 预览 | 测试窗口) BEFORE guessing URLs. If mentioned apps (Safari / 访达 / 备忘录 / 文本编辑 / 预览 / 微信 etc.) are ALREADY open in WINS, use focus_window (never fake websites). If app is not open, use open_app or Spotlight hotkey [\"cmd\",\"space\"]. If user only says 「打开」/「帮我打开」 with NO specific app/file/window target, do NOT guess a random window — return actions:[] and ask briefly via speak (如 想打开什么？).\n"
-    "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If LIVE_USER_STEERING is present, IMMEDIATELY obey it and abandon any wrong path!\n"
-    "3. FAST DONE: For single-goal tasks (search once, open, click, type, scroll, hotkey), batch ALL needed actions into THIS ONE actions list and set done:true immediately with no next_step. NEVER set done:false merely to re-check screen after a complete search/open. Keep wait <=800ms (<=1200ms after URL open). Only use done:false when next step depends on unseen results (e.g. choosing from results after searching).\n"
-    "4. REAL EXPLANATIONS ONLY: For 讲解/总结/解释/介绍 requests, NEVER just say 已为你讲解! Read actual screen text and write a real 60-160 Chinese-char explanation in explanation AND callout.text beside the content (坐标取被讲解内容旁的真实 0..1000 归一化整数 x,y), then done:true!\n"
+    "1. focus_window FIRST for apps already open in WINS (`App | Title`); never guess fake URLs. Bare 「打开/帮我打开」 with no target -> actions:[], ask via speak.\n"
+    "2. LIVE_USER_STEERING has highest priority: obey immediately and abandon wrong path.\n"
+    "3. FAST DONE: Single-goal tasks (search, open, click, type, reply, scroll, hotkey) batch ALL needed actions into THIS ONE list and set done:true immediately (no next_step; NEVER done:false merely to re-check screen; wait <=800ms or <=1200ms after URL).\n"
+    "4. REAL EXPLANATIONS ONLY: For 讲解/总结/解释/介绍, read actual screen text, write real 60-160 Chinese chars in BOTH explanation AND callout.text with real x,y, then done:true.\n"
     "5. SEARCH & INPUT RULES (关键词忠实性 + 原子输入):\n"
-    "   - ATOMIC TYPE: 输入或搜索必须在同一个 actions 数组一次完成：一个 type 动作带坐标、text、clear:true、press_enter:true、click_first:true（必要时前面加一个 focus_window 确保前台，也可紧跟一个短 wait；严禁拆成 click 一轮、type 一轮、hotkey enter 一轮）。\n"
-    "   - KEYWORD FIDELITY (仅限搜索关键词): 当任务是「搜索/查找 xxx」时，搜索 type 的 text 必须取自 GOAL_UTTERANCE 明确说的搜索关键词（如「帮我搜一下小姐姐跳舞的视频」-> text 为 小姐姐跳舞 或 小姐姐跳舞的视频），绝对禁止把截图或 UIA_CONTROLS 里 Input 的框内默认推荐词、占位提示（placeholder）或页面标题（如默认词 笔吧评测室·14小时前更新）当作搜索词！Input 名称常只是默认推荐词！用户要搜索但没给搜索词时才返回 actions:[] 并用 speak 问「想搜什么」。但「帮我回复一下他/帮我回消息/写一段评论/填表」等代写输入任务，GOAL_UTTERANCE 本来就不会给逐字内容——必须由你根据当前屏幕聊天/页面上下文代拟简短得体的内容，放进 type.text 一次完成输入，严禁因为用户没给原文就反复 click 而不 type！\n"
-    "   - PAGE BOX vs URL: 用户明确说「用这个搜索框 / 搜索框 / 这个框 / 输入框 / 页面里搜」时，必须用该页内框 type(clear:true, press_enter:true)，不要用 open_app 绕过。用户只说「帮我搜一下 xxx」未指定框时：前台已在目标网站且 UIA_CONTROLS 有 t 为 Input（或 Combo）的搜索框，优先用页内框一次 type 提交；不在目标网站或无搜索框时可用 open_app 直达 URL（Bilibili: https://search.bilibili.com/all?keyword=<kw>，GitHub: https://github.com/search?q=<kw>&type=repositories，百度: https://www.baidu.com/s?wd=<kw>；中文关键词直接写中文，客户端自动百分号编码）。单一搜索/直达目标完成即 done:true。\n"
-    "   - COORDS: 坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字。输入框坐标优先取 UIA_CONTROLS 中 t 为 Input（或 Combo）的页内控件中心 (x,y)，不要用视频标题或按钮坐标；n 含「浏览器地址栏」或 y 小于 75 的顶部地址栏/书签栏控件不是页内搜索框，除非用户明确要求用地址栏，否则严禁往顶部栏 type。\n"
-    "6. SELECTIVE EXECUTION & COMPLAINT SAFETY: Only return addressed:false on unmistakable third-party human chat / meeting talk. 纯情绪抱怨或未带明确动作的疑问（如「你没成功啊」「你在干什么」）应设 addressed:true、actions:[]、done:true 并用 speak 简短追问下一步（如 想让我搜什么或点哪里），严禁点击或打字回应抱怨，更严禁把抱怨句子当 text 输入框内容。用户表达停止/退下意图（如「退下吧不用你了」「算了不用了」）时设 addressed:true、actions:[]、done:true 并用 speak 简短回应（如 好的），严禁执行 cmd+w 关闭窗口或标签！\n"
-    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact (x,y) from UIA_CONTROLS (normalized 0..1000). If STUCK_WARNING appears, NEVER repeat the same failed action — switch strategy immediately!"
+    "   - ATOMIC TYPE: 输入/搜索/回复必须一次完成：单个 type 带真实 (x,y)、text、clear:true、press_enter:true、click_first:true（必要时前加 focus_window；严禁拆成 click 一轮、type 一轮或省略 type 坐标）。\n"
+    "   - KEYWORD FIDELITY (仅限搜索关键词): 搜索 type.text 必须取自 GOAL_UTTERANCE，严禁把 UIA_CONTROLS 框内默认推荐词、占位提示（如 笔吧评测室·14小时前更新）当搜索词；但「帮我回复一下他/回消息/写评论/填表」等代写输入任务必须根据屏幕上下文代拟简短得体内容放进 type.text 并 press_enter:true 一次发完，严禁只 click 不 type。\n"
+    "   - PAGE BOX vs URL: 明确说「用这个搜索框/输入框/页面里搜」必用页内框 type；未指定框时前台已在目标站且 UIA_CONTROLS 有页内 Input/Combo 优先页内 type，否则 open_app 直达 URL（Bilibili: https://search.bilibili.com/all?keyword=<kw>，GitHub: https://github.com/search?q=<kw>&type=repositories，Baidu: https://www.baidu.com/s?wd=<kw>）。\n"
+    "   - COORDS: 输入框优先取 UIA_CONTROLS 页内 Input/Combo 中心 (x,y)，不要用视频标题或按钮坐标；n 含「浏览器地址栏」或 y<75 非页内搜索框，严禁往顶部栏 type。\n"
+    "6. SELECTIVE EXECUTION & COMPLAINT SAFETY: Only addressed:false on unmistakable third-party chat/meeting talk. 纯情绪抱怨或无明确新动作的指责（如「你没成功啊」「你没回复成功」「你就点了这个按钮」「你在干什么」）必须直接输出 {\"addressed\":true,\"done\":true,\"sensitive\":false,\"speak\":\"抱歉刚才没做好，你想让我点哪里？\",\"actions\":[]}，严禁点击或打字回应抱怨，更严禁把抱怨句子当 text 输入框内容。退下/停止设 actions:[], done:true，严禁 cmd+w。\n"
+    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact (x,y) from UIA_CONTROLS; on STUCK_WARNING switch strategy immediately."
 )
 SKYDIVE_SYSTEM_CONTROL = _SKYDIVE_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
 SKYDIVE_SYSTEM_ANNOTATE = _SKYDIVE_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
@@ -425,7 +409,7 @@ class NativeSkydiveSession:
         except Exception:
             return {"intent": "fallback", "intent_prob": 0.0, "space": "", "space_prob": 0.0}
 
-    def _launch_jev_direct_url(self, text: str, url: str, asr_ms: float = 0.0, *, label: str = "打开搜索", ok_text: str = "已为你打开搜索结果", acting_caption: str = "正在打开搜索结果") -> None:
+    def _launch_jev_direct_action(self, text: str, action: dict[str, Any], asr_ms: float = 0.0, *, ok_text: str, acting_caption: str, fail_prefix: str = "操作没成功", tag: str = "JEV-DIRECT") -> None:
         self._cancel_active_task()
         self.turn_id += 1
         my_turn, self.goal_text, self.history = self.turn_id, text, []
@@ -433,24 +417,97 @@ class NativeSkydiveSession:
         async def _job() -> None:
             try:
                 await self.send_json({"type": "transcript_final", "turn_id": my_turn, "text": text, "asr_ms": round(asr_ms, 1)})
+                await self._emit_overlays([action], "", ok_text)
                 await self._set_state("acting", acting_caption)
-                res = await self.execute_batch_on_client([{"act": "open_app", "app": url, "label": label}], mode="fast")
+                res = await self.execute_batch_on_client([action], mode="fast")
                 if my_turn != self.turn_id or self.closed: return
                 if isinstance(res, dict) and res.get("win_ctx"): self._merge_win_ctx(res["win_ctx"])
                 if isinstance(res, dict) and res.get("ok"):
-                    print(f"[JEV-DIRECT-URL] ok=True url={url}", flush=True)
-                    self.history.append(f"JevDirectURL: open_app {url} -> ok=True"); await self._send_direct_reply(ok_text)
+                    print(f"[{tag}] ok=True action={action}", flush=True)
+                    self.history.append(f"{tag}: {action.get('act')} {action.get('app') or action.get('label', '')} -> ok=True")
+                    await self._send_direct_reply(ok_text)
                 else:
                     err = str(res.get("error") or res.get("detail") or "执行失败")[:30] if isinstance(res, dict) else "执行失败"
-                    print(f"[EXEC-FAILED] direct_url ok=False error={err!r} url={url}", flush=True)
-                    self.history.append(f"JevDirectURL: open_app {url} -> ok=False error={err}"); await self._send_direct_reply(f"打开搜索没成功：{err}"[:40])
+                    print(f"[EXEC-FAILED] {tag} ok=False error={err!r} action={action}", flush=True)
+                    self.history.append(f"{tag}: ok=False error={err}"); await self._send_direct_reply(f"{fail_prefix}：{err}"[:40])
             except asyncio.CancelledError: raise
             except Exception as e:
-                if my_turn == self.turn_id: await self._set_state("listening", f"打开异常: {str(e)[:24]}")
+                if my_turn == self.turn_id: await self._set_state("listening", f"操作异常: {str(e)[:24]}")
             finally:
                 if my_turn == self.turn_id: self.goal_text = ""
 
         self.active_task = asyncio.create_task(_job())
+
+    def _launch_jev_direct_url(self, text: str, url: str, asr_ms: float = 0.0, *, label: str = "打开搜索", ok_text: str = "已为你打开搜索结果", acting_caption: str = "正在打开搜索结果") -> None:
+        self._launch_jev_direct_action(text, {"act": "open_app", "app": url, "label": label}, asr_ms=asr_ms, ok_text=ok_text, acting_caption=acting_caption, fail_prefix="打开搜索没成功", tag="JEV-DIRECT-URL")
+
+    async def _try_ax_jev_direct_step(self, step_text: str, fg_now: str, js: str = "") -> tuple[dict[str, Any], str, str, str, str] | None:
+        """Resolve one sub-step via AX tree / Jev fast lanes (zero VLM) returning (action, ok_text, acting_caption, fail_prefix, tag)."""
+        has_search = any(k in step_text for k in SEARCH_INTENT_KEYWORDS)
+        explicit_box, coord_bad = is_explicit_page_box_request(step_text), bool(self.win_ctx.get("coord_warning"))
+        if not _is_compound_goal(step_text):
+            url = build_search_url(step_text, fg_now)
+            if url and has_search and not explicit_box and (js != "page_input" or not has_page_input(self.win_ctx.get("uia"))):
+                return {"act": "open_app", "app": url, "label": "打开搜索"}, "已为你打开搜索结果", "正在打开搜索结果", "打开搜索没成功", "JEV-DIRECT-URL"
+            if not coord_bad and (uia_type := match_direct_uia_type(step_text, self.win_ctx.get("uia"))):
+                bname = uia_type.pop("box_name")
+                return uia_type, f"已在{bname}输入", f"正在输入 {uia_type['text'][:10]}", "输入没成功", "JEV-UIA-TYPE"
+            if not has_search and (win_app := match_direct_focus_window(step_text, self.win_ctx.get("open_windows"))):
+                return {"act": "focus_window", "app": win_app, "label": f"切换到{win_app}"}, f"已切换到{win_app}", f"正在切换到{win_app}", "切换窗口没成功", "JEV-FOCUS-WIN"
+            if not has_search and (app_alias := match_direct_open_app(step_text)):
+                return {"act": "open_app", "app": app_alias, "label": f"打开{app_alias}"}, f"已为你打开{app_alias}", f"正在打开{app_alias}", "打开搜索没成功", "JEV-DIRECT-URL"
+        if not has_search and not explicit_box and not coord_bad:
+            if uia_hit := match_direct_uia_click(step_text, self.win_ctx.get("uia")):
+                mname = uia_hit.pop("matched_name")
+                return uia_hit, f"已点击{mname}", f"正在点击{mname}", "点击没成功", "JEV-UIA-CLICK"
+            router = self.jev_router if self.jev_router is not None else _get_jev_router()
+            if router is not None and hasattr(router, "select_uia_control") and not needs_vlm_for_utterance(step_text):
+                if sem_hit := await router.select_uia_control(step_text, self.win_ctx.get("uia"), fg=fg_now):
+                    mname, _ = sem_hit.pop("matched_name"), sem_hit.pop("prob", 0.0)
+                    return sem_hit, f"已点击{mname}", f"正在点击{mname}", "点击没成功", "JEV-UIA-SEM"
+        return None
+
+    def _launch_compound_pipeline(self, full_text: str, steps: list[str], first_hit: tuple[dict[str, Any], str, str, str, str], item_ctx: dict[str, Any]) -> None:
+        """Execute decomposed compound steps via AX/Jev fast lanes and hand off any remaining VLM-only step seamlessly."""
+        self._cancel_active_task(); self.turn_id += 1
+        my_turn, self.goal_text, self.history = self.turn_id, full_text, []
+
+        async def _pipe() -> None:
+            try:
+                await self.send_json({"type": "transcript_final", "turn_id": my_turn, "text": full_text, "asr_ms": round(float(item_ctx.get("asr_ms", 0.0)), 1)})
+                last_ok_text = "已完成"
+                for idx, st in enumerate(steps):
+                    if my_turn != self.turn_id or self.closed: return
+                    fg_cur = str(self.win_ctx.get("foreground_title", ""))
+                    hit = first_hit if idx == 0 else await self._try_ax_jev_direct_step(st, fg_cur)
+                    if hit is None:
+                        rem = "，然后".join(steps[idx:])
+                        print(f"[JEV-COMPOUND] step {idx + 1}/{len(steps)} handoff to VLM: {rem!r}", flush=True)
+                        await self.run_turn(my_turn, rem, True, item_ctx.get("rms_peak"), None, item_ctx.get("aed_tags"), item_ctx.get("memory_recent"), str(item_ctx.get("utt_id", "")), str(item_ctx.get("voiceprint_zone", "owner")))
+                        return
+                    action, ok_text, acting_caption, fail_prefix, tag = hit
+                    await self._emit_overlays([action], "", ok_text)
+                    await self._set_state("acting", f"[{idx + 1}/{len(steps)}] {acting_caption}")
+                    res = await self.execute_batch_on_client([action], mode="fast")
+                    if my_turn != self.turn_id or self.closed: return
+                    if isinstance(res, dict) and res.get("win_ctx"): self._merge_win_ctx(res["win_ctx"])
+                    if isinstance(res, dict) and res.get("ok"):
+                        print(f"[JEV-COMPOUND {idx + 1}/{len(steps)} {tag}] ok=True step={st!r} action={action}", flush=True)
+                        self.history.append(f"Step {idx + 1} ({tag}): {action.get('label') or action.get('act')} -> ok=True")
+                        last_ok_text = ok_text
+                        if idx < len(steps) - 1: await asyncio.sleep(0.22)
+                    else:
+                        err = str(res.get("error") or res.get("detail") or "执行失败")[:30] if isinstance(res, dict) else "执行失败"
+                        print(f"[EXEC-FAILED] compound step {idx + 1} ok=False error={err!r}", flush=True)
+                        await self._send_direct_reply(f"{fail_prefix}：{err}"[:40]); return
+                await self._send_direct_reply(last_ok_text)
+            except asyncio.CancelledError: raise
+            except Exception as e:
+                if my_turn == self.turn_id: await self._set_state("listening", f"执行异常: {str(e)[:24]}")
+            finally:
+                if my_turn == self.turn_id: self.goal_text = ""
+
+        self.active_task = asyncio.create_task(_pipe())
 
     async def speak(self, turn_id: int, text: str) -> None:
         if self.closed or turn_id != self.turn_id: return
@@ -742,12 +799,18 @@ class NativeSkydiveSession:
             if ji == "chat" and jp >= 0.5:
                 await self._send_direct_reply("抱歉刚才没操作好，请告诉我你想让我搜什么或点哪里" if any(k in clean for k in _COMPLAINT_CHAT_MARKERS) else "我在呢，需要我帮你搜什么或点哪里吗？"); return
             if ji == "command" and jp >= 0.5:
-                if not self.annotate_only and self.safety_mode != "strict" and not _is_compound_goal(clean):
-                    url, has_search = build_search_url(clean, fg_now), any(k in clean for k in SEARCH_INTENT_KEYWORDS)
-                    if url and has_search and not is_explicit_page_box_request(clean) and (js != "page_input" or not has_page_input(self.win_ctx.get("uia"))):
-                        self._launch_jev_direct_url(clean, url, asr_ms=asr_ms); return
-                    if not has_search and (app_alias := match_direct_open_app(clean)):
-                        self._launch_jev_direct_url(clean, app_alias, asr_ms=asr_ms, label=f"打开{app_alias}", ok_text=f"已为你打开{app_alias}", acting_caption=f"正在打开{app_alias}"); return
+                if not self.annotate_only and self.safety_mode != "strict":
+                    steps = [clean] if _is_single_search_goal(clean) else split_compound_steps(clean)
+                    if len(steps) >= 2:
+                        if first_hit := await self._try_ax_jev_direct_step(steps[0], fg_now, js):
+                            print(f"[JEV-GATE] compound_split={steps} first={first_hit[4]}", flush=True)
+                            self._launch_compound_pipeline(clean, steps, first_hit, {"asr_ms": asr_ms, "rms_peak": rms_peak, "aed_tags": aed_tags, "memory_recent": memory_recent, "utt_id": utt_id, "voiceprint_zone": voiceprint_zone})
+                            return
+                    elif hit := await self._try_ax_jev_direct_step(clean, fg_now, js):
+                        action, ok_text, acting_caption, fail_prefix, tag = hit
+                        print(f"[JEV-GATE] shortcut={tag} action={action} text={clean!r}", flush=True)
+                        self._launch_jev_direct_action(clean, action, asr_ms=asr_ms, ok_text=ok_text, acting_caption=acting_caption, fail_prefix=fail_prefix, tag=tag)
+                        return
                 jev_command = force_addr = True
 
         if not force_direct and not override_frame_b64 and not recently_preempted and not jev_command:

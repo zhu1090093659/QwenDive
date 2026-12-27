@@ -42,6 +42,24 @@ _CLOSE_INTENT_RE = re.compile(r"关闭|关掉|关了|关标签|关窗口|关一�
 _QUIT_INTENT_RE = re.compile(r"退出|彻底关|关闭应用|关闭软件|quit")
 _MOD_KEYS = frozenset({"cmd", "ctrl", "command", "control"})
 _INPUT_TYPES = frozenset({"input", "combo", "combobox", "edit", "textbox"})
+_CLICKABLE_UIA_TYPES = frozenset({"btn", "button", "link", "tab", "menu", "menuitem", "item", "chk", "checkbox", "radio", "ui"})
+_UIA_FORBID_UTT_RE = re.compile(r"不要|别|不用|无需|没点到|没成功|不对|错了|干什么|失败|然后|接着|并且|顺便|再点|再看|再搜|搜|查一下|查找|输入|写|打字|帮我回复|回复一下|回消息|回他|回她|关闭|关掉|退出|删除|清空|卸载|滚动|滑动|往下|往上|放大|缩小|第一个|第二个|第三个|最后一个|左边|右边|上面|下面|并")
+_NEEDS_VLM_RE = re.compile(r"不要|别|不用|无需|没点到|没成功|不对|错了|干什么|失败|帮我回复|回复一下|回消息|回他|回她|评论|写一段|写个|帮我写|填表|讲解|解释|总结|介绍|啥意思|什么意思|讲一下|说说这个|分析|对比|后台|查日志|跑测试|回想|分钟前|刚才那个|然后|接着|并且|顺便|再点|再看|再搜|关闭|关掉|退出|删除|清空|卸载|滚动|滑动|往下|往上|第一个|第二个|第三个|最后一个|左边|右边|上面|下面|并")
+_UIA_CLICK_VERB_RE = re.compile(r"^(?:帮我|给我|请你|请|麻烦你|麻烦|帮忙|把|[，。！？、\s])*(?:点击一下|点一下|点击|点开|点进|点|看一下|看一看|看看|查看一下|查看|切到|切换到|选择|打开一下|打开)(.+)$")
+_FOCUS_WIN_VERB_RE = re.compile(r"^(?:帮我|给我|请你|请|麻烦你|麻烦|帮忙|[，。！？、\s])*(?:切换到|切到|切回|回到|转到|返回到|返回)(.+)$")
+_EXPLICIT_TYPE_RE = re.compile(r"(?:输入|打字|打上|填上|填入|写上)\s*[:：]?\s*(.+)$")
+_UIA_BODY_LEAD_RE = re.compile(r"^(?:一下|我的|这个|那个|页面里|页面上|里面|里|上面|上|的)+")
+_UIA_SITE_LEAD_RE = re.compile(r"^(?:(?:哔哩哔哩|bilibili|b站|谷歌|google|百度|baidu|微信|qq)(?:里面|里|上面|上)?的?)+", re.I)
+_COMPOUND_SPLIT_RE = re.compile(r"(?:\s*[，,。、；;]\s*)?(?:然后再|然后再|然后|接着再|接着|并且再|并且|顺便再|顺便|之后再|之后|随后|再帮我|再给我|再把|再(?=打开|启动|切|回|点|看|查|搜|输|写|发|播|滚|选)|并(?=打开|启动|切|回|点|看|查|搜|输|写|发|播|滚|选))")
+_STEP_LEAD_RE = re.compile(r"^(?:首先|先帮我|先给我|先|请先|麻烦先|[，,。、\s])+")
+_UIA_BODY_TAIL_RE = re.compile(r"(?:查看一下|查看|看一下|看一看|看看|一下|吧|呢|啊|呀|哈|嘛|啦|[，。！？、,.!?;；：:\s])+$")
+_UIA_NORM_RE = re.compile(r"[\s，。！？、,.!?;；：:~～\"'“”‘’()（）\[\]【】·\-_/]+")
+_UIA_BADGE_TAIL_RE = re.compile(r"(?:\d+\+?|new|hot)$", re.I)
+_UIA_UNSAFE_BTN_RE = re.compile(r"地址栏|address|关闭|删除|清空|卸载|退出|注销|关机|重启|发送|提交|支付|付款|购买|下单|转账|确认支付|quit|close|delete|remove|pay|submit|send", re.I)
+_UIA_GENERIC_TARGETS = frozenset({"按钮", "图标", "链接", "页面", "网页", "窗口", "菜单", "列表", "内容", "东西", "选项", "标签", "这个", "那个", "什么", "一下", "这里", "那里"})
+_APP_ALIAS_CANON = {"谷歌浏览器": "google chrome", "chrome": "google chrome", "微信": "wechat", "备忘录": "notes", "访达": "finder", "终端": "terminal", "计算器": "calculator", "预览": "preview", "文本编辑": "textedit", "记事本": "textedit", "系统设置": "system settings", "设置": "system settings", "邮件": "mail", "飞书": "feishu"}
+_UIA_SELECT_NONE = "都不匹配"
+_UIA_SELECT_Q = "用户是否明确要点击下列某个界面控件？如果用户要打字/回复消息/总结讲解或找不到匹配控件，选「都不匹配」。"
 _SITE_BAIDU_RE, _SITE_GOOGLE_RE, _SITE_BILI_RE = re.compile(r"百度|baidu", re.I), re.compile(r"谷歌|google", re.I), re.compile(r"哔哩哔哩|b站|bilibili", re.I)
 _SEARCH_URLS = {"baidu": "https://www.baidu.com/s?wd={}", "google": "https://www.google.com/search?q={}", "bilibili": "https://search.bilibili.com/all?keyword={}"}
 _ACT_LABELS = {"click": "点击", "double_click": "双击", "right_click": "右键", "open_app": "打开应用或网页", "focus_window": "切换窗口", "scroll": "滚动页面", "wait": "等待加载", "annotate": "标记", "callout": "讲解"}
@@ -61,6 +79,117 @@ def match_direct_open_app(text: str) -> str | None:
     if not (2 <= len(cand) <= 24) or cl in _APP_GENERIC or _APP_BLACKLIST_CN_RE.search(cand) or _APP_BLACKLIST_ASCII_RE.search(cl):
         return None
     return cand
+
+
+def needs_vlm_for_utterance(text: str) -> bool:
+    t = (text or "").strip()
+    return not t or len(t) > 36 or bool(_NEEDS_VLM_RE.search(t))
+
+
+def safe_uia_click_candidates(uia: Any) -> list[tuple[str, str, str, str, int, int]]:
+    """Extract deduplicated safe clickable non-input UIA controls: (type, norm, base, label, x, y)."""
+    if not isinstance(uia, list) or not uia: return []
+    out: list[tuple[str, str, str, str, int, int]] = []
+    for e in uia:
+        if not isinstance(e, dict): continue
+        t_raw = str(e.get("t") or "").strip()
+        if t_raw.lower() not in _CLICKABLE_UIA_TYPES: continue
+        x, y, rn = e.get("x"), e.get("y"), str(e.get("n") or "").strip()
+        if not (rn and _is_num(x) and _is_num(y) and 0 <= x <= 1000 and 40 <= y <= 1000) or _UIA_UNSAFE_BTN_RE.search(rn): continue
+        if nn := _UIA_NORM_RE.sub("", rn).lower():
+            out.append((t_raw, nn, _UIA_BADGE_TAIL_RE.sub("", nn) or nn, rn[:16], int(round(x)), int(round(y))))
+    return out
+
+
+def match_direct_focus_window(text: str, open_windows: Any) -> str | None:
+    """Zero-VLM window switch when utterance targets an already-open window in WINS."""
+    t = (text or "").strip()
+    if not t or len(t) > 28 or not isinstance(open_windows, list) or not open_windows or _UIA_FORBID_UTT_RE.search(t) or not (m := _FOCUS_WIN_VERB_RE.match(t)):
+        return None
+    raw = _UIA_BODY_LEAD_RE.sub("", _UIA_BODY_TAIL_RE.sub("", m.group(1).strip(_EDGE_CHARS)).strip(_EDGE_CHARS)).strip(_EDGE_CHARS)
+    q = _UIA_NORM_RE.sub("", raw).lower()
+    if not (2 <= len(q) <= 18) or q in _UIA_GENERIC_TARGETS: return None
+    needles = {q, _APP_ALIAS_CANON.get(q, q)}
+    hits: list[str] = []
+    for w in open_windows:
+        if not isinstance(w, str) or not w.strip(): continue
+        app = w.split("|", 1)[0].strip()
+        app_l, full_l = app.lower(), w.lower()
+        if any(n and (app_l == n or n in app_l or n in full_l) for n in needles) and app not in hits:
+            hits.append(app)
+    return hits[0] if len(hits) == 1 else None
+
+
+def match_direct_uia_type(text: str, uia: Any) -> dict[str, Any] | None:
+    """Zero-VLM atomic page-box type when user explicitly supplies search/input text and one unique page input exists."""
+    t = (text or "").strip()
+    if not t or len(t) > 48 or not isinstance(uia, list) or not uia or any(m in t for m in COMPLAINT_TEXT_MARKERS) or _NEGATED_OPEN_RE.search(t) or _COMPOUND_OPEN_RE.search(t):
+        return None
+    inputs: list[tuple[int, int, str]] = []
+    for e in uia:
+        if is_page_input_control(e) and _is_num(e.get("x")) and _is_num(e.get("y")) and 0 <= e["x"] <= 1000 and 75 <= e["y"] <= 1000:
+            x, y = int(round(e["x"])), int(round(e["y"]))
+            if not any(abs(x - ix) <= 25 and abs(y - iy) <= 25 for ix, iy, _ in inputs):
+                inputs.append((x, y, str(e.get("n") or "输入框")[:14]))
+    if len(inputs) != 1: return None
+    x, y, box_name = inputs[0]
+    kw = ""
+    if is_explicit_page_box_request(t):
+        no_box = _EXPLICIT_BOX_RE.sub("", t)
+        if _SEARCH_VERB_RE.search(no_box):
+            kw = extract_search_keyword(no_box)
+            if not kw or kw in _NON_KEYWORD_SET or _RESIDUAL_VERB_RE.search(kw): return None
+        elif mt := _EXPLICIT_TYPE_RE.search(no_box):
+            kw = mt.group(1).strip(_EDGE_CHARS)
+            if not (1 <= len(kw) <= 40) or any(m in kw for m in COMPLAINT_TEXT_MARKERS): return None
+        else:
+            return None
+    else:
+        return None
+    return {"act": "type", "x": x, "y": y, "text": kw, "clear": True, "press_enter": True, "click_first": True, "label": f"输入 {kw[:6]}", "box_name": box_name}
+
+
+def split_compound_steps(text: str) -> list[str]:
+    """Split multi-step commands into <=4 clean ordered sub-steps for AX/Jev reuse without splitting inside search keywords."""
+    t = (text or "").strip(_EDGE_CHARS)
+    if not t or len(t) > 96 or _NEGATED_OPEN_RE.search(t): return [t] if t else []
+    parts = [_STEP_LEAD_RE.sub("", p.strip(_EDGE_CHARS)).strip(_EDGE_CHARS) for p in _COMPOUND_SPLIT_RE.split(t)]
+    parts = [p for p in parts if len(p) >= 2]
+    return parts[:4] if 2 <= len(parts) <= 4 else [t]
+
+
+def match_direct_uia_click(text: str, uia: Any) -> dict[str, Any] | None:
+    """Zero-VLM direct click when a clean single-target utterance uniquely matches one safe UIA control."""
+    t = (text or "").strip()
+    if not t or len(t) > 32 or not isinstance(uia, list) or not uia or _UIA_FORBID_UTT_RE.search(t):
+        return None
+    controls = safe_uia_click_candidates(uia)
+    if not controls: return None
+    def _pick(hits: list[tuple[str, str, str, str, int, int]]) -> dict[str, Any] | None:
+        uniq: list[tuple[str, str, str, str, int, int]] = []
+        for h in hits:
+            if not any(abs(h[4] - u[4]) <= 25 and abs(h[5] - u[5]) <= 25 for u in uniq): uniq.append(h)
+        if len(uniq) != 1: return None
+        _, _, _, rn, x, y = uniq[0]
+        return {"act": "click", "x": x, "y": y, "label": f"点击{rn}", "matched_name": rn}
+    m = _UIA_CLICK_VERB_RE.match(t)
+    if not m:
+        bare = _UIA_NORM_RE.sub("", _UIA_BODY_TAIL_RE.sub("", t)).lower()
+        if 2 <= len(bare) <= 16 and bare not in _UIA_GENERIC_TARGETS and bare not in _APP_GENERIC:
+            if hits := [c for c in controls if c[1] == bare or c[2] == bare]: return _pick(hits)
+        return None
+    raw_body = _UIA_BODY_TAIL_RE.sub("", m.group(1).strip(_EDGE_CHARS)).strip(_EDGE_CHARS)
+    lead_stripped = _UIA_BODY_LEAD_RE.sub("", raw_body).strip(_EDGE_CHARS)
+    site_stripped = _UIA_BODY_LEAD_RE.sub("", _UIA_SITE_LEAD_RE.sub("", lead_stripped).strip(_EDGE_CHARS)).strip(_EDGE_CHARS)
+    queries = list(dict.fromkeys(
+        q for cand in (raw_body, lead_stripped, site_stripped)
+        if 2 <= len(q := _UIA_NORM_RE.sub("", cand).lower()) <= 18 and q not in _UIA_GENERIC_TARGETS and q not in _APP_GENERIC
+    ))
+    if not queries: return None
+    for pred in (lambda q, c: c[1] == q or c[2] == q, lambda q, c: q in c[2] and len(q) * 2 >= len(c[2])):
+        for q in queries:
+            if hits := [c for c in controls if pred(q, c)]: return _pick(hits)
+    return None
 
 
 def infer_command_space(text: str, fg: str = "") -> str:
@@ -219,6 +348,40 @@ class JevRouter:
             return {"intent": intent, "intent_prob": iprob, "space": space, "space_prob": iprob if space else 0.0}
         except Exception:
             return _fallback_result()
+
+    def _select_uia_sync(self, text: str, fg: str, options: list[str]) -> list[dict[str, Any]]:
+        state = f"当前窗口：{(fg or '')[:40]}；用户对助手说：「{text}」；当前界面可见按钮/链接见选项。"
+        with self._lock:
+            self._ensure_loaded()
+            return self._model.score_many(state=state, questions=[self._make_question(_UIA_SELECT_Q, options=options, qtype="choice")])
+
+    async def select_uia_control(self, text: str, uia: Any, fg: str = "", min_prob: float = 0.65) -> dict[str, Any] | None:
+        """Jev-2B CPU semantic selector over top-8 safe UIA controls (~0.7s vs ~5-7s VLM)."""
+        clean = (text or "").strip()
+        if needs_vlm_for_utterance(clean) or any(k in clean for k in SEARCH_HINT_WORDS): return None
+        controls = safe_uia_click_candidates(uia)
+        if not controls: return None
+        qchars = set(_UIA_NORM_RE.sub("", clean).lower())
+        ranked = sorted(controls, key=lambda c: (-len(qchars & set(c[2])), c[5], c[4]))
+        chosen: list[tuple[str, str, str, str, int, int]] = []
+        opt_map: dict[str, tuple[str, int, int]] = {}
+        for c in ranked:
+            if len(chosen) >= 8: break
+            if any(abs(c[4] - u[4]) <= 25 and abs(c[5] - u[5]) <= 25 for u in chosen): continue
+            key = f"{c[0]}:{c[3]}"
+            if key in opt_map: continue
+            chosen.append(c); opt_map[key] = (c[3], c[4], c[5])
+        if not opt_map: return None
+        options = list(opt_map.keys()) + [_UIA_SELECT_NONE]
+        try:
+            raw = await asyncio.wait_for(asyncio.to_thread(self._select_uia_sync, clean, fg or "", options), timeout=self.timeout_s)
+            r0 = raw[0] if isinstance(raw, (list, tuple)) and raw else {}
+            ans, prob = str((r0 or {}).get("answer") or ""), float((r0 or {}).get("top_probability") or 0.0)
+            if ans == _UIA_SELECT_NONE or prob < min_prob or ans not in opt_map: return None
+            rn, x, y = opt_map[ans]
+            return {"act": "click", "x": x, "y": y, "label": f"点击{rn}", "matched_name": rn, "prob": prob}
+        except Exception:
+            return None
 
     def close(self) -> None:
         with self._lock: mdl, self._model = self._model, None

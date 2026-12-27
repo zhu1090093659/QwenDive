@@ -15,7 +15,10 @@ from server.voice_pipeline import clean_for_tts, fast_addressee_screen, has_earl
 
 
 class _DummyWS:
-    async def send_json(self, payload): pass
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+    async def send_json(self, payload):
+        self.sent.append(payload)
 
 
 class ServerPropertyTests(unittest.TestCase):
@@ -278,6 +281,226 @@ class ServerPropertyTests(unittest.TestCase):
             self.assertIn(req, _SKYDIVE_SYSTEM_BASE_MAC, f"missing macOS prompt contract: {req}")
         for req in ("focus_window", "LIVE_USER_STEERING", "REAL EXPLANATIONS ONLY", "STUCK_WARNING"):
             self.assertIn(req, _SKYDIVE_SYSTEM_BASE, f"missing Windows prompt contract: {req}")
+
+    # AX-tree-first fast lanes: focus_window, explicit page-box type, UIA click (incl. bare label), Jev semantic UIA click
+    def test_prop_direct_uia_click_fast_lane(self) -> None:
+        from server.jev_router import (
+            JevRouter, match_direct_focus_window, match_direct_uia_click,
+            match_direct_uia_type, needs_vlm_for_utterance,
+        )
+        uia = [
+            {"id": 1, "t": "Link", "n": "消息 12", "x": 760, "y": 165},
+            {"id": 2, "t": "Link", "n": "回复我的 3", "x": 195, "y": 240},
+            {"id": 3, "t": "Link", "n": "收到的赞", "x": 195, "y": 295},
+            {"id": 4, "t": "Input", "n": "搜索消息", "x": 500, "y": 120},
+            {"id": 5, "t": "Btn", "n": "删除全部", "x": 850, "y": 120},
+            {"id": 6, "t": "Btn", "n": "关闭", "x": 20, "y": 20},
+            {"id": 7, "t": "Btn", "n": "回复", "x": 400, "y": 420},
+            {"id": 8, "t": "Btn", "n": "回复", "x": 400, "y": 680},
+            {"id": 9, "t": "Link", "n": "系统消息通知中心公告", "x": 195, "y": 350},
+        ]
+        # 1. Focus open window
+        wins = ["Google Chrome | 消息中心", "QQ | 好友", "Antigravity | QwenDive"]
+        self.assertEqual(match_direct_focus_window("切换到谷歌浏览器", wins), "Google Chrome")
+        self.assertEqual(match_direct_focus_window("切回QQ", wins), "QQ")
+        self.assertEqual(match_direct_focus_window("回到Antigravity", wins), "Antigravity")
+        self.assertIsNone(match_direct_focus_window("切换到微信", wins))
+        self.assertIsNone(match_direct_focus_window("切换到谷歌浏览器并看消息", wins))
+
+        # 2. Explicit page-box type/search (never AI-drafted reply or complaint)
+        t1 = match_direct_uia_type("用这个搜索框搜一下小姐姐跳舞", uia)
+        self.assertIsNotNone(t1)
+        self.assertEqual((t1["act"], t1["x"], t1["y"], t1["text"]), ("type", 500, 120, "小姐姐跳舞"))
+        t2 = match_direct_uia_type("在这个输入框里输入你好世界", uia)
+        self.assertIsNotNone(t2)
+        self.assertEqual((t2["act"], t2["x"], t2["y"], t2["text"]), ("type", 500, 120, "你好世界"))
+        self.assertIsNone(match_direct_uia_type("帮我回复一下他", uia))
+        self.assertIsNone(match_direct_uia_type("在这个输入框里输入你没成功啊", uia))
+
+        # 3. Direct UIA click (verb + bare exact label + badge-stripped + leading "我的")
+        h1 = match_direct_uia_click("点击我的消息查看一下。", uia)
+        self.assertIsNotNone(h1)
+        self.assertEqual((h1["act"], h1["x"], h1["y"]), ("click", 760, 165))
+        h2 = match_direct_uia_click("看一下回复我的。", uia)
+        self.assertIsNotNone(h2)
+        self.assertEqual((h2["act"], h2["x"], h2["y"]), ("click", 195, 240))
+        h3 = match_direct_uia_click("回复我的", uia)  # bare exact UIA label
+        self.assertIsNotNone(h3)
+        self.assertEqual((h3["x"], h3["y"]), (195, 240))
+        h4 = match_direct_uia_click("切换到收到的赞", uia)
+        self.assertIsNotNone(h4)
+        self.assertEqual((h4["x"], h4["y"]), (195, 295))
+
+        # 4. LLM-only utterances (drafting, explain, compound) flagged by needs_vlm_for_utterance
+        for vlm_utt in ("帮我回复一下他。", "回复一下他帮我", "总结一下这个页面", "打开浏览器并看消息"):
+            self.assertTrue(needs_vlm_for_utterance(vlm_utt), vlm_utt)
+        for ax_utt in ("看一下回复我的", "看看有谁给我点赞了", "看系统通知"):
+            self.assertFalse(needs_vlm_for_utterance(ax_utt), ax_utt)
+
+        # Safety / ambiguity / non-click rejections
+        for bad in (
+            "帮我回复一下他。",
+            "回复一下他帮我",
+            "不要点击消息",
+            "你没点到，我是说看回复我的",
+            "点击回复",           # ambiguous: 2 distinct "回复" buttons
+            "点一下删除全部",      # destructive button blocklist
+            "点击关闭",           # destructive + top bar y<40
+            "点击搜索消息",        # Input control, not clickable target
+            "点一下这个按钮",      # generic word
+            "点击消息然后点赞",    # compound goal
+            "帮我打开哔哩哔哩",    # generic site name
+        ):
+            self.assertIsNone(match_direct_uia_click(bad, uia), f"must NOT direct-click: {bad}")
+
+        # 5. Jev-2B semantic UIA selector + E2E gateway integration
+        from unittest.mock import AsyncMock, patch
+        import server.gateway as gw
+
+        class _FakeJevModel:
+            def __init__(self, ans: str, prob: float) -> None:
+                self.ans, self.prob = ans, prob
+            def score_many(self, state, questions):
+                return [{"answer": self.ans, "top_probability": self.prob}]
+
+        class _FakeJev:
+            def __init__(self, sem_hit: dict | None = None) -> None:
+                self._sem_hit = sem_hit
+            async def classify(self, text: str, fg: str = "") -> dict:
+                return {"intent": "command", "intent_prob": 0.96, "space": "vision", "space_prob": 0.96}
+            async def select_uia_control(self, text: str, uia_arg, fg: str = "", min_prob: float = 0.65) -> dict | None:
+                return dict(self._sem_hit) if self._sem_hit else None
+
+        async def _check_e2e() -> None:
+            # 5a. JevRouter.select_uia_control honors threshold and skips drafting/explain
+            jr_ok = JevRouter(model=_FakeJevModel("Link:收到的赞", 0.78), make_question_fn=lambda q, options=None, qtype=None: {"q": q, "o": options})
+            sel = await jr_ok.select_uia_control("看看有谁给我点赞了", uia, fg="消息中心")
+            self.assertIsNotNone(sel)
+            self.assertEqual((sel["x"], sel["y"]), (195, 295))
+            self.assertIsNone(await jr_ok.select_uia_control("帮我回复一下他", uia, fg="QQ"))
+            jr_low = JevRouter(model=_FakeJevModel("Link:收到的赞", 0.50), make_question_fn=lambda q, options=None, qtype=None: {"q": q, "o": options})
+            self.assertIsNone(await jr_low.select_uia_control("看看有谁给我点赞了", uia, fg="消息中心"))
+
+            # 5b. Deterministic UIA click for "看一下回复我的。" (NOT blocked by "回复" in COMPOUND_GOAL_HINTS!)
+            ws = _DummyWS()
+            sess = NativeSkydiveSession(ws)
+            sess.client_platform, sess.listen_mode, sess.jev_router = "macos", "smart", _FakeJev()
+            sess.win_ctx = {"screen_w": 1470, "screen_h": 956, "foreground_title": "Chrome | 消息中心", "platform": "macos", "open_windows": wins, "uia": uia}
+            async def _auto_send(payload: dict) -> None:
+                ws.sent.append(payload)
+                if payload.get("type") == "exec_batch":
+                    fut = sess.pending_exec.get(payload["req_id"])
+                    if fut and not fut.done():
+                        fut.set_result({"ok": True, "detail": "click(195,240)"})
+            ws.send_json = _auto_send  # type: ignore[method-assign]
+            planner = AsyncMock()
+            with patch.object(gw, "_plan_skydive_windows_batch", planner):
+                await sess.dispatch_utterance("看一下回复我的。")
+                self.assertIsNotNone(sess.active_task)
+                await asyncio.wait_for(sess.active_task, timeout=2.0)
+            planner.assert_not_awaited()
+            batches = [m for m in ws.sent if m.get("type") == "exec_batch"]
+            self.assertEqual(len(batches), 1)
+            self.assertEqual((batches[0]["actions"][0]["act"], batches[0]["actions"][0]["x"], batches[0]["actions"][0]["y"]), ("click", 195, 240))
+
+            # 5c. Semantic Jev UIA click for paraphrase ("看看有谁给我点赞了") -> zero VLM!
+            ws_sem = _DummyWS()
+            s_sem = NativeSkydiveSession(ws_sem)
+            s_sem.client_platform, s_sem.listen_mode = "macos", "smart"
+            s_sem.jev_router = _FakeJev({"act": "click", "x": 195, "y": 295, "label": "点击收到的赞", "matched_name": "收到的赞", "prob": 0.78})
+            s_sem.win_ctx = {"screen_w": 1470, "screen_h": 956, "foreground_title": "Chrome | 消息中心", "platform": "macos", "open_windows": wins, "uia": uia}
+            async def _auto_send2(payload: dict) -> None:
+                ws_sem.sent.append(payload)
+                if payload.get("type") == "exec_batch":
+                    fut = s_sem.pending_exec.get(payload["req_id"])
+                    if fut and not fut.done():
+                        fut.set_result({"ok": True, "detail": "click(195,295)"})
+            ws_sem.send_json = _auto_send2  # type: ignore[method-assign]
+            p_sem = AsyncMock()
+            with patch.object(gw, "_plan_skydive_windows_batch", p_sem):
+                await s_sem.dispatch_utterance("看看有谁给我点赞了")
+                await asyncio.wait_for(s_sem.active_task, timeout=2.0)
+            p_sem.assert_not_awaited()
+            b_sem = [m for m in ws_sem.sent if m.get("type") == "exec_batch"]
+            self.assertEqual(len(b_sem), 1)
+            self.assertEqual((b_sem[0]["actions"][0]["x"], b_sem[0]["actions"][0]["y"]), (195, 295))
+
+            # 5d. Drafting ("帮我回复一下他。") + annotate_only / strict / coord_warning MUST route to VLM / obey safety
+            for label, utt, attr, val in (
+                ("drafting", "帮我回复一下他。", None, None),
+                ("annotate_only", "看一下回复我的。", "annotate_only", True),
+                ("strict", "看一下回复我的。", "safety_mode", "strict"),
+                ("coord_warning", "看一下回复我的。", "coord_warning", "scaled"),
+            ):
+                ws2 = _DummyWS()
+                s2 = NativeSkydiveSession(ws2)
+                s2.client_platform, s2.listen_mode = "macos", "smart"
+                s2.jev_router = _FakeJev({"act": "click", "x": 195, "y": 240, "label": "点击回复我的", "matched_name": "回复我的", "prob": 0.90})
+                s2.win_ctx = {"screen_w": 1470, "screen_h": 956, "foreground_title": "Chrome | 消息中心", "platform": "macos", "open_windows": wins, "uia": uia}
+                s2.latest_frame_b64 = "aGVsbG8="
+                s2.request_fresh_frame = AsyncMock(return_value=("aGVsbG8=", s2.win_ctx))  # type: ignore[method-assign]
+                if attr == "coord_warning": s2.win_ctx["coord_warning"] = val
+                elif attr: setattr(s2, attr, val)
+                p2 = AsyncMock(return_value=({"addressed": True, "done": True, "sensitive": False, "speak": "ok", "actions": []}, 5.0, "fast"))
+                with patch.object(gw, "_plan_skydive_windows_batch", p2):
+                    await s2.dispatch_utterance(utt)
+                    if s2.active_task: await asyncio.wait_for(s2.active_task, timeout=2.0)
+                self.assertEqual(p2.await_count, 1, f"{label} must route to VLM planner")
+                self.assertFalse(any(m.get("type") == "exec_batch" for m in ws2.sent))
+
+            # 5e. Compound multi-step decomposition: 100% zero-VLM ("打开谷歌浏览器，并查看我的哔哩哔哩的消息") AND hybrid handoff ("切换到QQ然后帮我回复一下他")
+            from server.jev_router import split_compound_steps
+            self.assertEqual(split_compound_steps("打开我的谷歌浏览器，并查看我的哔哩哔哩的消息。"), ["打开我的谷歌浏览器", "查看我的哔哩哔哩的消息"])
+            self.assertEqual(split_compound_steps("先点消息，再看回复我的"), ["点消息", "看回复我的"])
+            self.assertEqual(split_compound_steps("搜一下并蒂莲"), ["搜一下并蒂莲"])
+
+            ws_c = _DummyWS()
+            sc = NativeSkydiveSession(ws_c)
+            sc.client_platform, sc.listen_mode, sc.jev_router = "macos", "smart", _FakeJev()
+            sc.win_ctx = {"screen_w": 1470, "screen_h": 956, "foreground_title": "Finder", "platform": "macos", "open_windows": wins, "uia": []}
+            async def _auto_compound(payload: dict) -> None:
+                ws_c.sent.append(payload)
+                if payload.get("type") == "exec_batch":
+                    fut = sc.pending_exec.get(payload["req_id"])
+                    if fut and not fut.done():
+                        # After step 1 switches to Chrome, return fresh Chrome UIA containing "消息 12"
+                        fut.set_result({"ok": True, "detail": "ok", "win_ctx": {"foreground_title": "Google Chrome | 哔哩哔哩", "open_windows": wins, "uia": uia}})
+            ws_c.send_json = _auto_compound  # type: ignore[method-assign]
+            pc = AsyncMock()
+            with patch.object(gw, "_plan_skydive_windows_batch", pc):
+                await sc.dispatch_utterance("打开我的谷歌浏览器，并查看我的哔哩哔哩的消息。")
+                await asyncio.wait_for(sc.active_task, timeout=3.0)
+            pc.assert_not_awaited()
+            cb = [m["actions"][0] for m in ws_c.sent if m.get("type") == "exec_batch"]
+            self.assertEqual(len(cb), 2)
+            self.assertEqual(cb[0]["act"], "open_app")
+            self.assertEqual((cb[1]["act"], cb[1]["x"], cb[1]["y"]), ("click", 760, 165))
+
+            # Hybrid handoff: Step 1 ("切换到QQ") runs zero-VLM via focus_window; Step 2 ("帮我回复一下他") hands off to VLM!
+            ws_h = _DummyWS()
+            sh = NativeSkydiveSession(ws_h)
+            sh.client_platform, sh.listen_mode, sh.jev_router = "macos", "smart", _FakeJev()
+            sh.win_ctx = {"screen_w": 1470, "screen_h": 956, "foreground_title": "Finder", "platform": "macos", "open_windows": wins, "uia": []}
+            sh.latest_frame_b64 = "aGVsbG8="
+            sh.request_fresh_frame = AsyncMock(return_value=("aGVsbG8=", sh.win_ctx))  # type: ignore[method-assign]
+            async def _auto_hybrid(payload: dict) -> None:
+                ws_h.sent.append(payload)
+                if payload.get("type") == "exec_batch":
+                    fut = sh.pending_exec.get(payload["req_id"])
+                    if fut and not fut.done():
+                        fut.set_result({"ok": True, "detail": "focus:QQ", "win_ctx": {"foreground_title": "QQ | 好友", "open_windows": wins, "uia": uia}})
+            ws_h.send_json = _auto_hybrid  # type: ignore[method-assign]
+            ph = AsyncMock(return_value=({"addressed": True, "done": True, "sensitive": False, "speak": "已回复", "actions": []}, 10.0, "fast"))
+            with patch.object(gw, "_plan_skydive_windows_batch", ph):
+                await sh.dispatch_utterance("切换到QQ然后帮我回复一下他。")
+                await asyncio.wait_for(sh.active_task, timeout=3.0)
+            hb = [m["actions"][0] for m in ws_h.sent if m.get("type") == "exec_batch"]
+            self.assertEqual(len(hb), 1)
+            self.assertEqual((hb[0]["act"], hb[0]["app"]), ("focus_window", "QQ"))
+            self.assertEqual(ph.await_count, 1)
+            self.assertEqual(ph.await_args.kwargs["user_text"], "帮我回复一下他")
+
+        asyncio.run(_check_e2e())
 
 
 if __name__ == "__main__":
