@@ -39,3 +39,10 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# macOS SwiftPM / App build artifacts
+.build/
+macos/.build*/
+macos/build/
+macos/.swiftpm/
+DerivedData/

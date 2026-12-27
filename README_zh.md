@@ -61,3 +61,11 @@ python scripts/download_models.py
 ## 致谢
 
 Qwen · vLLM · XGrammar · sherpa-onnx · SenseVoice · Silero VAD · 3D-Speaker · OpenAI Skydive · MiniSkydive · OpenSkydive · FlashCUA · Agent S2 · StructAgent
+
+---
+
+## macOS 原生客户端 + local1 Strata 部署
+
+本项目现已支持 **macOS 原生 Swift 客户端**（SwiftUI / AppKit / AX 无障碍）连接部署在 Linux（local1）上的 **Python CPU 网关 + Strata 量化千问多模态模型**：
+- 客户端使用说明、构建打包、权限与自检：[macos/README.md](macos/README.md)
+- local1 服务端（Strata 对接、systemd 部署、ufw 放行）：[docs/MACOS_LOCAL1.md](docs/MACOS_LOCAL1.md)

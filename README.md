@@ -61,3 +61,11 @@ Click the tray icon to wake or sleep. Right-click for listening and approval set
 ## Acknowledgments
 
 Qwen · vLLM · XGrammar · sherpa-onnx · SenseVoice · Silero VAD · 3D-Speaker · OpenAI Skydive · MiniSkydive · OpenSkydive · FlashCUA · Agent S2 · StructAgent
+
+---
+
+## Native macOS Client + local1 Strata Backend
+
+A native Swift macOS client (SwiftUI / AppKit / Accessibility) and local1 Strata VLM server integration are included:
+- Client build, permissions and usage: [macos/README.md](macos/README.md)
+- local1 Strata gateway deployment: [docs/MACOS_LOCAL1.md](docs/MACOS_LOCAL1.md)
