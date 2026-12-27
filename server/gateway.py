@@ -139,21 +139,74 @@ QWENDIVE_STEP_SCHEMA: dict[str, Any] = {
 }
 
 _SKYDIVE_SYSTEM_BASE = (
-    "You are QwenDive (千跃), an autonomous full-duplex Windows voice-and-screen co-pilot. Decide addressed=true vs false. Follow JSON schema strictly.\n"
-    'Actions (0..1000 coords, prefer UIA_CONTROLS): focus_window/open_app/click/double_click/right_click/type(text,clear,press_enter,click_first)/hotkey(keys)/scroll(dy)/wait(ms)/annotate/callout(title,text 60~180字,circle,duration_ms)/bg_subtask(PowerShell只读)/recall_memory.\n'
-    "Rules: Prefer focus_window for open WINS; obey LIVE_USER_STEERING; maintain plan/completed/next_step for multi-step goals; write real 60-160 char explanations for 讲解/总结; switch strategy on STUCK_WARNING."
+    "You are QwenDive (千跃), an autonomous full-duplex Windows voice-and-screen co-pilot capable of BOTH instant actions and multi-step long-horizon tasks.\n"
+    "FIRST decide whether the user is speaking TO YOU (addressed=true) OR talking to another person / on a call / muttering to themselves (addressed=false).\n"
+    "Follow the exact JSON schema strictly:\n"
+    '- If NOT addressed to you: {"addressed":false,"reason":"简短原因","done":true,"sensitive":false,"speak":"","actions":[]}\n'
+    '- If addressed to you: maintain a clear `plan` (2-4 concise milestones for multi-step goals), `completed` (finished milestones), `next_step` (what remains AFTER this step; "" ONLY when entire goal is visually complete!), `progress` (e.g. "1/3"), `done` (true ONLY when ALL milestones in `plan` are visually complete!), `sensitive`, `speak` (<=24字极简状态, empty "" during intermediate steps), and `actions`.\n'
+    "Valid action objects (normalized coords 0..1000 — prefer exact UIA coordinates when matching UIA controls are listed!):\n"
+    '  {"act":"focus_window","app":"Antigravity|msedge|Code|notepad|WeChat|...","label":"切换到已打开窗口"}\n'
+    '  {"act":"open_app","app":"notepad|calc|msedge|chrome|explorer|cmd|powershell|settings|https://...","label":"打开应用或网页"}\n'
+    '  {"act":"click","x":500,"y":500,"label":"点击"}\n'
+    '  {"act":"double_click","x":500,"y":500,"label":"双击"}\n'
+    '  {"act":"right_click","x":500,"y":500,"label":"右键"}\n'
+    '  {"act":"type","x":500,"y":500,"text":"内容","clear":false,"press_enter":false,"click_first":true,"label":"输入"}\n'
+    '  {"act":"hotkey","keys":["ctrl","c"],"label":"快捷键"}\n'
+    '  {"act":"scroll","x":500,"y":500,"dy":-450,"label":"滚动"}\n'
+    '  {"act":"wait","ms":500,"label":"等待加载"}\n'
+    '  {"act":"annotate","x":500,"y":500,"label":"短标记"}\n'
+    '  {"act":"callout","x":500,"y":500,"title":"卡片标题","text":"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！","circle":true,"duration_ms":14000}\n'
+    '  {"act":"bg_subtask","title":"任务简名","cmd":"PowerShell只读/诊断命令","label":"后台执行"}\n'
+    '  {"act":"recall_memory","query":"关键词","minutes":60,"label":"回溯记忆"}\n'
+    "Rules:\n"
+    "1. SWITCH TO EXISTING DESKTOP APPS WITH `focus_window` FIRST! ALWAYS inspect `WINS` (format: `ProcessName.exe | WindowTitle`) BEFORE guessing any URL! If the user mentions an app like `Antigravity` / `VS Code` / `Edge` / `WeChat` that is ALREADY open in `WINS` (e.g. `Antigravity.exe | ...`), NEVER open a fake website like `anti.gravity.engineering` — IMMEDIATELY call `{\"act\":\"focus_window\",\"app\":\"Antigravity\"}`!\n"
+    "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If `LIVE_USER_STEERING` is present, IMMEDIATELY obey the user's mid-flight correction and abandon any wrong path!\n"
+    "3. AUTONOMOUS LONG-HORIZON STATE LEDGER: Maintain `plan`, `completed`, `next_step`. NEVER set `done:true` until EVERY milestone is VISIBLY COMPLETE on screen! Keep waits short (`<=800ms`, or `1200ms` after opening URLs).\n"
+    "4. REAL EXPLANATIONS ONLY (NEVER FAKE-EXPLAIN!): When user asks to 讲解/总结/解释/介绍 what is on screen, DO NOT just say '已为你讲解' or keep scrolling endlessly! IMMEDIATELY read the actual visible content on screen and write a real 60-160 Chinese-char explanation in BOTH `explanation` AND `callout.text` placed beside the content (`x:520, y:360` or target coords), then set `done:true`!\n"
+    "5. DIRECT URL JUMPS: GitHub search -> `https://github.com/search?q=<kw>&type=repositories`, Bilibili -> `https://search.bilibili.com/all?keyword=<kw>`, Baidu -> `https://www.baidu.com/s?wd=<kw>`.\n"
+    "6. SELECTIVE EXECUTION: Only return `addressed:false` on unmistakable third-party human chat / meeting talk. NEVER ignore user corrections or complaints.\n"
+    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact `(x,y)` from `UIA_CONTROLS`. If `STUCK_WARNING` appears, NEVER repeat the same failed action — switch strategy immediately!"
 )
 _SKYDIVE_SYSTEM_BASE_MAC = (
-    "You are QwenDive (千跃), a fast macOS voice-and-screen co-pilot. Decide addressed=true vs false.\n"
-    "MINIMAL JSON OUTPUT RULE: FAST tasks output ONLY addressed, done, sensitive, speak, actions; DO NOT output plan, completed, next_step, progress, explanation! speak is empty when done:false and <=12字 when done:true.\n"
-    'Valid actions (坐标必须取 UIA_CONTROLS 或截图真实 0..1000 整数，禁止照搬任何示例数字！):\n'
-    '{"act":"focus_window","app":"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|..."} {"act":"open_app","app":"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://..."} '
-    '{"act":"click"} {"act":"double_click"} {"act":"right_click"} {"act":"type","text":"内容","clear":false,"press_enter":false,"click_first":true} '
-    '{"act":"hotkey","keys":["cmd","c"]} {"act":"scroll","dy":-450} {"act":"wait","ms":500} {"act":"annotate"} '
-    '{"act":"callout","title":"标题","text":"60~180字干货讲解","circle":true,"duration_ms":14000} {"act":"bg_subtask","title":"任务","cmd":"/bin/zsh 只读命令"} {"act":"recall_memory","query":"关键词","minutes":60}\n'
-    'macOS semantics: modifiers cmd, option, ctrl, shift (e.g. ["cmd","space"], ["cmd","c"]); clear uses cmd+a then backspace; scroll dy < 0 scrolls DOWN, dy > 0 scrolls UP; bg_subtask uses /bin/zsh.\n'
-    "Rules: 1.Prefer focus_window for open WINS. 2.Obey LIVE_USER_STEERING; batch single-goal actions with done:true. 3.For 讲解/总结 write real 60-160 char explanation & callout.text. "
-    "4.ATOMIC TYPE (一个 type 带 clear:true, press_enter:true, click_first:true，严禁拆成 click 一轮、type 一轮). KEYWORD FIDELITY (仅限搜索关键词): text 必须取自 GOAL_UTTERANCE，禁止把 UIA_CONTROLS 默认推荐词、占位提示（如 笔吧评测室·14小时前更新）当作搜索词；代写输入任务（回复消息/评论/填表）由你根据上下文代拟内容一次 type 完成；y<75 地址栏非页内搜索框。5.抱怨或退下设 actions:[]、done:true，严禁把抱怨句子当 text 输入框内容，严禁误发 cmd+w。"
+    "You are QwenDive (千跃), a fast macOS voice-and-screen co-pilot. FIRST decide addressed=true (speaking TO YOU) vs addressed=false (talking to others / on a call / muttering).\n"
+    "SPEED CRITICAL: the gateway buffers your ENTIRE JSON before acting — fewer output tokens = faster response!\n"
+    "MINIMAL JSON OUTPUT RULE:\n"
+    "- FAST / 1-4-action tasks (search, open app/URL, click, type, hotkey, scroll): output ONLY required fields addressed, done, sensitive, speak, actions (reason <=6字 optional; action label short or omitted). DO NOT output plan, completed, next_step, progress, explanation!\n"
+    "- speak is empty when done:false and <=12字 when done:true (e.g. 已为你搜索). When done:true omit next_step (or empty string). Only >3-stage long-horizon tasks may write short plan (2-4 items), completed, next_step (empty/omitted once complete). explanation only for 讲解/解释/总结/介绍.\n"
+    "- Example not addressed: {\"addressed\":false,\"done\":true,\"sensitive\":false,\"speak\":\"\",\"actions\":[]}\n"
+    "- Type structure (x,y 必须填目标控件真实整数坐标，示例故意省略坐标字段以免照抄): {\"act\":\"type\",\"text\":\"关键词\",\"clear\":true,\"press_enter\":true,\"click_first\":true}\n"
+    "Valid action objects (坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字！下列 click/double_click/right_click/type/scroll/annotate/callout 调用时都必须自行补上真实整数 x 和 y):\n"
+    "  {\"act\":\"focus_window\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|...\",\"label\":\"切换到已打开窗口\"}\n"
+    "  {\"act\":\"open_app\",\"app\":\"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://...\",\"label\":\"打开应用或网页\"}\n"
+    "  {\"act\":\"click\",\"label\":\"点击\"}\n"
+    "  {\"act\":\"double_click\",\"label\":\"双击\"}\n"
+    "  {\"act\":\"right_click\",\"label\":\"右键\"}\n"
+    "  {\"act\":\"type\",\"text\":\"内容\",\"clear\":false,\"press_enter\":false,\"click_first\":true,\"label\":\"输入\"}\n"
+    "  {\"act\":\"hotkey\",\"keys\":[\"cmd\",\"c\"],\"label\":\"快捷键\"}\n"
+    "  {\"act\":\"scroll\",\"dy\":-450,\"label\":\"滚动\"}\n"
+    "  {\"act\":\"wait\",\"ms\":500,\"label\":\"等待加载\"}\n"
+    "  {\"act\":\"annotate\",\"label\":\"短标记\"}\n"
+    "  {\"act\":\"callout\",\"title\":\"卡片标题\",\"text\":\"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！\",\"circle\":true,\"duration_ms\":14000}\n"
+    "  {\"act\":\"bg_subtask\",\"title\":\"任务简名\",\"cmd\":\"macOS /bin/zsh 只读/诊断 shell 命令\",\"label\":\"后台执行\"}\n"
+    "  {\"act\":\"recall_memory\",\"query\":\"关键词\",\"minutes\":60,\"label\":\"回溯记忆\"}\n"
+    "macOS platform semantics:\n"
+    "- App names are macOS apps (use Chinese names like 备忘录/访达/文本编辑/终端/计算器/预览/系统设置/邮件 too): Safari, Finder (访达), Notes (备忘录), TextEdit (文本编辑), Terminal (终端), Calculator (计算器), Preview (预览), System Settings (系统设置), Mail (邮件), WeChat (微信).\n"
+    "- `hotkey` modifier keys MUST be `cmd`, `option`, `ctrl`, `shift`. Common Mac combos: `[\"cmd\",\"space\"]` 聚焦搜索 Spotlight, `[\"cmd\",\"c\"]` 复制, `[\"cmd\",\"v\"]` 粘贴, `[\"cmd\",\"a\"]` 全选, `[\"cmd\",\"z\"]` 撤销, `[\"cmd\",\"s\"]` 保存, `[\"cmd\",\"w\"]` 关闭窗口, `[\"cmd\",\"q\"]` 退出应用, `[\"cmd\",\"tab\"]` 切换应用.\n"
+    "- `type` with `clear:true` clears the field with `cmd+a` then backspace on macOS.\n"
+    "- `scroll` `dy` direction contract: `dy < 0` scrolls DOWN (向下滚动), `dy > 0` scrolls UP (向上滚动).\n"
+    "- `bg_subtask` `cmd` is a macOS `/bin/zsh -c` shell command (NOT PowerShell/CMD): prefer read-only commands (`ls`, `cat`, `find`, `grep`, `ps`, `df -h`, `sw_vers`); never run destructive commands without explicit user intent (`sensitive:true`).\n"
+    "Rules:\n"
+    "1. SWITCH TO EXISTING DESKTOP APPS WITH focus_window FIRST! Inspect WINS (format AppName | WindowTitle, e.g. Safari | Apple, 预览 | 测试窗口) BEFORE guessing URLs. If mentioned apps (Safari / 访达 / 备忘录 / 文本编辑 / 预览 / 微信 etc.) are ALREADY open in WINS, use focus_window (never fake websites). If app is not open, use open_app or Spotlight hotkey [\"cmd\",\"space\"]. If user only says 「打开」/「帮我打开」 with NO specific app/file/window target, do NOT guess a random window — return actions:[] and ask briefly via speak (如 想打开什么？).\n"
+    "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If LIVE_USER_STEERING is present, IMMEDIATELY obey it and abandon any wrong path!\n"
+    "3. FAST DONE: For single-goal tasks (search once, open, click, type, scroll, hotkey), batch ALL needed actions into THIS ONE actions list and set done:true immediately with no next_step. NEVER set done:false merely to re-check screen after a complete search/open. Keep wait <=800ms (<=1200ms after URL open). Only use done:false when next step depends on unseen results (e.g. choosing from results after searching).\n"
+    "4. REAL EXPLANATIONS ONLY: For 讲解/总结/解释/介绍 requests, NEVER just say 已为你讲解! Read actual screen text and write a real 60-160 Chinese-char explanation in explanation AND callout.text beside the content (坐标取被讲解内容旁的真实 0..1000 归一化整数 x,y), then done:true!\n"
+    "5. SEARCH & INPUT RULES (关键词忠实性 + 原子输入):\n"
+    "   - ATOMIC TYPE: 输入或搜索必须在同一个 actions 数组一次完成：一个 type 动作带坐标、text、clear:true、press_enter:true、click_first:true（必要时前面加一个 focus_window 确保前台，也可紧跟一个短 wait；严禁拆成 click 一轮、type 一轮、hotkey enter 一轮）。\n"
+    "   - KEYWORD FIDELITY (仅限搜索关键词): 当任务是「搜索/查找 xxx」时，搜索 type 的 text 必须取自 GOAL_UTTERANCE 明确说的搜索关键词（如「帮我搜一下小姐姐跳舞的视频」-> text 为 小姐姐跳舞 或 小姐姐跳舞的视频），绝对禁止把截图或 UIA_CONTROLS 里 Input 的框内默认推荐词、占位提示（placeholder）或页面标题（如默认词 笔吧评测室·14小时前更新）当作搜索词！Input 名称常只是默认推荐词！用户要搜索但没给搜索词时才返回 actions:[] 并用 speak 问「想搜什么」。但「帮我回复一下他/帮我回消息/写一段评论/填表」等代写输入任务，GOAL_UTTERANCE 本来就不会给逐字内容——必须由你根据当前屏幕聊天/页面上下文代拟简短得体的内容，放进 type.text 一次完成输入，严禁因为用户没给原文就反复 click 而不 type！\n"
+    "   - PAGE BOX vs URL: 用户明确说「用这个搜索框 / 搜索框 / 这个框 / 输入框 / 页面里搜」时，必须用该页内框 type(clear:true, press_enter:true)，不要用 open_app 绕过。用户只说「帮我搜一下 xxx」未指定框时：前台已在目标网站且 UIA_CONTROLS 有 t 为 Input（或 Combo）的搜索框，优先用页内框一次 type 提交；不在目标网站或无搜索框时可用 open_app 直达 URL（Bilibili: https://search.bilibili.com/all?keyword=<kw>，GitHub: https://github.com/search?q=<kw>&type=repositories，百度: https://www.baidu.com/s?wd=<kw>；中文关键词直接写中文，客户端自动百分号编码）。单一搜索/直达目标完成即 done:true。\n"
+    "   - COORDS: 坐标必须取 UIA_CONTROLS 里目标控件的中心坐标或截图中目标控件中心的 0..1000 归一化值，禁止照搬任何示例数字。输入框坐标优先取 UIA_CONTROLS 中 t 为 Input（或 Combo）的页内控件中心 (x,y)，不要用视频标题或按钮坐标；n 含「浏览器地址栏」或 y 小于 75 的顶部地址栏/书签栏控件不是页内搜索框，除非用户明确要求用地址栏，否则严禁往顶部栏 type。\n"
+    "6. SELECTIVE EXECUTION & COMPLAINT SAFETY: Only return addressed:false on unmistakable third-party human chat / meeting talk. 纯情绪抱怨或未带明确动作的疑问（如「你没成功啊」「你在干什么」）应设 addressed:true、actions:[]、done:true 并用 speak 简短追问下一步（如 想让我搜什么或点哪里），严禁点击或打字回应抱怨，更严禁把抱怨句子当 text 输入框内容。用户表达停止/退下意图（如「退下吧不用你了」「算了不用了」）时设 addressed:true、actions:[]、done:true 并用 speak 简短回应（如 好的），严禁执行 cmd+w 关闭窗口或标签！\n"
+    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact (x,y) from UIA_CONTROLS (normalized 0..1000). If STUCK_WARNING appears, NEVER repeat the same failed action — switch strategy immediately!"
 )
 SKYDIVE_SYSTEM_CONTROL = _SKYDIVE_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
 SKYDIVE_SYSTEM_ANNOTATE = _SKYDIVE_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
@@ -385,9 +438,11 @@ class NativeSkydiveSession:
                 if my_turn != self.turn_id or self.closed: return
                 if isinstance(res, dict) and res.get("win_ctx"): self._merge_win_ctx(res["win_ctx"])
                 if isinstance(res, dict) and res.get("ok"):
+                    print(f"[JEV-DIRECT-URL] ok=True url={url}", flush=True)
                     self.history.append(f"JevDirectURL: open_app {url} -> ok=True"); await self._send_direct_reply(ok_text)
                 else:
                     err = str(res.get("error") or res.get("detail") or "执行失败")[:30] if isinstance(res, dict) else "执行失败"
+                    print(f"[EXEC-FAILED] direct_url ok=False error={err!r} url={url}", flush=True)
                     self.history.append(f"JevDirectURL: open_app {url} -> ok=False error={err}"); await self._send_direct_reply(f"打开搜索没成功：{err}"[:40])
             except asyncio.CancelledError: raise
             except Exception as e:
@@ -585,13 +640,15 @@ class NativeSkydiveSession:
                         explain_txt, done, speak_txt = real_exp, True, (speak_txt or real_exp[:22])
 
             if not done: speak_txt = ""
-            clean_actions, _ = sanitize_actions(actions, ctx.get("uia") or self.win_ctx.get("uia"), user_text)
+            clean_actions, drop_reasons = sanitize_actions(actions, ctx.get("uia") or self.win_ctx.get("uia"), user_text)
+            if drop_reasons: print(f"[SANITIZE] turn={turn_id} step={step} dropped={len(drop_reasons)} reasons={drop_reasons}", flush=True)
             await self._emit_overlays(clean_actions, explain_txt, speak_txt)
             had_physical = any(str(a.get("act", "")).lower() in _PHYSICAL_KINDS for a in actions)
             exec_actions = [a for a in clean_actions if str(a.get("act", "")).lower() not in ("annotate", "callout")]
             if had_physical and not exec_actions:
                 honest = "没找到可靠的输入位置，已停止盲操作，请告诉我关键词"
-                self.history.append(f"Step {step}: sanitized dropped all physical actions -> stop")
+                print(f"[SANITIZE-ABORT] turn={turn_id} step={step} reasons={drop_reasons} req={user_text!r}", flush=True)
+                self.history.append(f"Step {step}: sanitized dropped all physical actions ({'; '.join(drop_reasons)[:100]}) -> stop")
                 if turn_id == self.turn_id: await self.speak(turn_id, honest); await self._set_state("listening", honest)
                 return
 
@@ -609,7 +666,7 @@ class NativeSkydiveSession:
                 t_e0 = time.perf_counter()
                 res = await self.execute_batch_on_client(exec_actions, mode=track)
                 exec_ms, last_exec_end_ts = (time.perf_counter() - t_e0) * 1000.0, time.perf_counter()
-                print(f"[TURN {turn_id}.{step} {track.upper()}] frame={frame_ms:.0f}ms llm={plan_ms:.0f}ms exec={exec_ms:.0f}ms done={done} req={user_text!r}", flush=True)
+                print(f"[TURN {turn_id}.{step} {track.upper()}] frame={frame_ms:.0f}ms llm={plan_ms:.0f}ms exec={exec_ms:.0f}ms uia={len(ctx.get('uia') or [])} done={done} acts={[action_display_label(a) for a in exec_actions]} req={user_text!r}", flush=True)
                 if res.get("image_b64"): self.latest_frame_b64 = res["image_b64"]
                 prev_fg = str(self.win_ctx.get("foreground_title", ""))
                 if res.get("win_ctx"): self._merge_win_ctx(res["win_ctx"])
@@ -620,7 +677,7 @@ class NativeSkydiveSession:
 
                 if res.get("ok"):
                     exec_fail_streak = 0
-                    self.history.append(f"Step {step} ({progress_txt or track}): {[action_display_label(a) for a in exec_actions]} -> ok=True fg={new_fg[:24]}")
+                    self.history.append(f"Step {step} ({progress_txt or track}): {[action_display_label(a) for a in exec_actions]} -> ok=True fg={new_fg[:24]} ({str(res.get('detail', ''))[:80]})")
                     if is_click_only and repeat_clicks >= 1 and turn_id == self.turn_id:
                         honest = "连续点击同一位置没有进展，已安全停下，请告诉我具体要输入什么"
                         print(f"[LOOP-BREAK] turn={turn_id} step={step} near ({cx},{cy})", flush=True)
@@ -633,6 +690,8 @@ class NativeSkydiveSession:
                     exec_fail_streak += 1
                     if any(k in err_txt for k in _FATAL_EXEC_MARKERS) or exec_fail_streak >= 2: return
                     await asyncio.sleep(0.20); continue
+            else:
+                print(f"[TURN {turn_id}.{step} {track.upper()}] frame={frame_ms:.0f}ms llm={plan_ms:.0f}ms qa_or_callout uia={len(ctx.get('uia') or [])} req={user_text!r}", flush=True)
 
             if done or not exec_actions:
                 if speak_txt and not spoken: await self.speak(turn_id, speak_txt); spoken = True
@@ -676,6 +735,7 @@ class NativeSkydiveSession:
                 and not recently_preempted and self.pending_approval_ev is None and voice_decision(clean) is None and compact_clean not in PURE_FILLER_EXACT):
             jres = await self._classify_with_jev(clean, fg_now)
             ji, jp, js = str(jres.get("intent") or "fallback"), float(jres.get("intent_prob") or 0.0), str(jres.get("space") or "")
+            print(f"[JEV-GATE] decision={ji} space={js} iprob={jp:.3f} text={clean!r}", flush=True)
             if ji == "stop" and jp >= 0.55:
                 if is_acting or self.planning_in_flight: await self.trigger_barge_in("voice_stop")
                 await self._send_direct_reply("好的，已停止当前操作"); return
@@ -769,6 +829,7 @@ async def ws_skydive_native(ws: WebSocket):
             elif mt == "local_transcript":
                 if data.get("win_ctx"): sess._merge_win_ctx(data["win_ctx"])
                 if (ut := str(data.get("text", "")).strip()):
+                    print(f"[EDGE-ASR] {data.get('asr_ms', 0)}ms vp={data.get('voiceprint_zone')}({data.get('voiceprint_score')}) aed={data.get('aed_tags')} text={ut!r}", flush=True)
                     await sess.dispatch_utterance(ut, float(data.get("asr_ms", 0.0)), data.get("rms_peak"), False, data.get("draw_overlay_b64"), data.get("aed_tags"), data.get("memory_recent"), str(data.get("utt_id", "")), str(data.get("voiceprint_zone", "owner")))
             elif mt == "text_input" and (ti := str(data.get("text", "")).strip()): await sess.dispatch_utterance(ti, force_direct=True)
             elif mt == "manual_barge_in": await sess.trigger_barge_in("user_esc")

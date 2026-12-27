@@ -256,6 +256,29 @@ class ServerPropertyTests(unittest.TestCase):
         waited = asyncio.run(_check_gate())
         self.assertGreater(waited, 0.0)
 
+    # Regression guard: VLM system prompts must preserve every critical grounding & safety contract
+    def test_prop_prompt_grounding_contracts(self) -> None:
+        from server.gateway import _SKYDIVE_SYSTEM_BASE, _SKYDIVE_SYSTEM_BASE_MAC
+
+        for req in (
+            "SPEED CRITICAL",
+            "MINIMAL JSON OUTPUT RULE",
+            "Type structure",
+            "必须自行补上真实整数 x 和 y",
+            "FAST DONE",
+            "ATOMIC TYPE",
+            "KEYWORD FIDELITY",
+            "代写输入任务",
+            "PAGE BOX vs URL",
+            "COORDS",
+            "COMPLAINT SAFETY",
+            "严禁点击或打字回应抱怨",
+            "UIA GROUNDING & STUCK RECOVERY",
+        ):
+            self.assertIn(req, _SKYDIVE_SYSTEM_BASE_MAC, f"missing macOS prompt contract: {req}")
+        for req in ("focus_window", "LIVE_USER_STEERING", "REAL EXPLANATIONS ONLY", "STUCK_WARNING"):
+            self.assertIn(req, _SKYDIVE_SYSTEM_BASE, f"missing Windows prompt contract: {req}")
+
 
 if __name__ == "__main__":
     unittest.main()

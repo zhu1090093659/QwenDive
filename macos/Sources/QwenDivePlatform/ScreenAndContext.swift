@@ -9,7 +9,8 @@ enum ScreenCaptureHelper {
     static func captureScreenJPEG(maxWidth: Int, maxHeight: Int, strokes: [InkStroke]) -> ScreenshotResult? {
         let b = CGDisplayBounds(CGMainDisplayID())
         let sz = CGSize(width: max(1, Int(b.width)), height: max(1, Int(b.height)))
-        guard let img = captureViaScreenCaptureKit() else { return nil }
+        let img = captureViaScreenCaptureKit() ?? CGWindowListCreateImage(b, .optionOnScreenOnly, kCGNullWindowID, [.boundsIgnoreFraming, .bestResolution])
+        guard let img else { print("[Capture] ScreenCaptureKit and CGWindowList fallback both returned nil"); return nil }
         let tw = maxWidth > 0 ? maxWidth : 1920, th = maxHeight > 0 ? maxHeight : 1080
         guard let jpeg = renderJPEG(baseImage: img, targetWidth: tw, targetHeight: th, strokes: strokes, screenSize: sz) else { return nil }
         return ScreenshotResult(jpegData: jpeg, base64: jpeg.base64EncodedString(), width: tw, height: th)
@@ -21,11 +22,13 @@ enum ScreenCaptureHelper {
         let cfg = SCStreamConfiguration(); cfg.showsCursor = true
         let nw = Int(CGDisplayPixelsWide(CGMainDisplayID())), nh = Int(CGDisplayPixelsHigh(CGMainDisplayID()))
         if nw > 0 && nh > 0 { cfg.width = nw; cfg.height = nh }
-        SCShareableContent.getWithCompletionHandler { content, _ in
+        SCShareableContent.getWithCompletionHandler { content, err in
+            if let err { print("[Capture] SCShareableContent error: \(err.localizedDescription)") }
             guard let content, let first = content.displays.first else { lock.lock(); done = true; lock.unlock(); sem.signal(); return }
             let chosen = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? first
             let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: chosen, excludingApplications: own, exceptingWindows: []), configuration: cfg) { image, _ in
+            SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: chosen, excludingApplications: own, exceptingWindows: []), configuration: cfg) { image, imgErr in
+                if let imgErr { print("[Capture] SCScreenshotManager error: \(imgErr.localizedDescription)") }
                 lock.lock(); result = image; done = true; lock.unlock(); sem.signal()
             }
         }
