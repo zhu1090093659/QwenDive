@@ -73,6 +73,8 @@ BYSTANDER_PATTERNS = (
 
 CALL_APP_KEYWORDS = (
     "腾讯会议", "zoom", "teams", "discord", "飞书会议", "钉钉", "语音通话", "视频通话", "wechat call", "meet",
+    # macOS app names (matched as lowercase substrings, no .exe suffix needed)
+    "tencentmeeting", "wemeet", "feishu", "飞书", "facetime", "dingtalk", "webex",
 )
 
 # Direct assistant commands, corrections, or complaints -> NEVER allow Layer-3 to ignore these!

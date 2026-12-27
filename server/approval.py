@@ -7,6 +7,13 @@ DANGEROUS_PATTERNS = (
     r"\bshutdown\b", r"\brestart-computer\b", r"\bstop-process\b", r"\btaskkill\b",
     r"\breg\s+delete\b", r"\bnet\s+user\b", r"\bset-executionpolicy\b", r"\bcurl\b.*\|",
     r"\biwr\b.*\|", r"\binvoke-expression\b", r"\biex\b",
+    # macOS / zsh high-risk patterns (checked on every platform alongside Windows rules)
+    r"\bsudo\b", r"\bdiskutil\b", r"\bmkfs\b", r"\bdd\s+if=",
+    r"\bchmod\s+(?:-[a-z]+\s+)?777\b", r"\bosascript\b",
+    r"\bkillall\b", r"\bpkill\b", r"\blaunchctl\b",
+    r"\bshutdow[n]?\b", r"\breboot\b",
+    r"\bcurl\b.*\|\s*(?:sh|bash|zsh)\b",
+    r"\bgit\s+push\b.*--force\b", r"\bgit\s+push\b.*\s-f(?:\s|$)",
 )
 
 

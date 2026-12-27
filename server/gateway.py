@@ -54,6 +54,8 @@ else:
 
 SYSTEM2_VLLM_URL = os.environ.get("QWENDIVE_VLLM_URL", "http://127.0.0.1:8145/v1").rstrip("/")
 SYSTEM2_MODEL = os.environ.get("QWENDIVE_VLLM_MODEL", "Qwen4-35B-A3B-FP8")
+SYSTEM2_VLLM_API_KEY = os.environ.get("QWENDIVE_VLLM_API_KEY") or os.environ.get("STRATA_API_KEY") or ""
+SYSTEM2_VLLM_TRUST_ENV = os.environ.get("QWENDIVE_VLLM_TRUST_ENV", "") == "1"
 LAPTOP_AGENT_TOKEN = os.environ.get("QWENDIVE_TOKEN", os.environ.get("SKYDIVE_AGENT_TOKEN", "qwendive-dev-token"))
 
 app = FastAPI(title="QwenDive-Gateway", version="5.0.0")
@@ -62,7 +64,12 @@ CPU_GATEWAY_ONLY = os.environ.get("QWENDIVE_CPU_GATEWAY", "1") == "1"
 
 _asr: SenseVoiceASR | None = None
 _tts: DualStreamingTTS | None = None
-_http = httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=5.0))
+_http_headers = {"Authorization": f"Bearer {SYSTEM2_VLLM_API_KEY}"} if SYSTEM2_VLLM_API_KEY else {}
+_http = httpx.AsyncClient(
+    timeout=httpx.Timeout(45.0, connect=5.0),
+    headers=_http_headers,
+    trust_env=SYSTEM2_VLLM_TRUST_ENV,
+)
 _native_sessions: dict[str, "NativeSkydiveSession"] = {}
 
 # Precomputed G.711 u-law -> int16 PCM lookup table (zero-dependency 0.1ms decode for 3x smaller voice!)
@@ -285,6 +292,45 @@ def _should_use_planning_mode(text: str, step: int = 1) -> bool:
 SKYDIVE_SYSTEM_CONTROL = _SKYDIVE_SYSTEM_BASE + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
 SKYDIVE_SYSTEM_ANNOTATE = _SKYDIVE_SYSTEM_BASE + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
 
+_SKYDIVE_SYSTEM_BASE_MAC = (
+    "You are QwenDive (千跃), an autonomous full-duplex macOS voice-and-screen co-pilot capable of BOTH instant actions and multi-step long-horizon tasks.\n"
+    "FIRST decide whether the user is speaking TO YOU (addressed=true) OR talking to another person / on a call / muttering to themselves (addressed=false).\n"
+    "Follow the exact JSON schema strictly:\n"
+    '- If NOT addressed to you: {"addressed":false,"reason":"简短原因","done":true,"sensitive":false,"speak":"","actions":[]}\n'
+    '- If addressed to you: maintain a clear `plan` (2-4 concise milestones for multi-step goals), `completed` (finished milestones), `next_step` (what remains AFTER this step; "" ONLY when entire goal is visually complete!), `progress` (e.g. "1/3"), `done` (true ONLY when ALL milestones in `plan` are visually complete!), `sensitive`, `speak` (<=24字极简状态, empty "" during intermediate steps), and `actions`.\n'
+    "Valid action objects (normalized coords 0..1000 — prefer exact Accessibility/UIA coordinates when matching controls are listed!):\n"
+    '  {"act":"focus_window","app":"Safari|Finder|Notes|TextEdit|Terminal|Preview|WeChat|...","label":"切换到已打开窗口"}\n'
+    '  {"act":"open_app","app":"Safari|Finder|Notes|TextEdit|Terminal|Calculator|Preview|System Settings|Mail|https://...","label":"打开应用或网页"}\n'
+    '  {"act":"click","x":500,"y":500,"label":"点击"}\n'
+    '  {"act":"double_click","x":500,"y":500,"label":"双击"}\n'
+    '  {"act":"right_click","x":500,"y":500,"label":"右键"}\n'
+    '  {"act":"type","x":500,"y":500,"text":"内容","clear":false,"press_enter":false,"click_first":true,"label":"输入"}\n'
+    '  {"act":"hotkey","keys":["cmd","c"],"label":"快捷键"}\n'
+    '  {"act":"scroll","x":500,"y":500,"dy":-450,"label":"滚动"}\n'
+    '  {"act":"wait","ms":500,"label":"等待加载"}\n'
+    '  {"act":"annotate","x":500,"y":500,"label":"短标记"}\n'
+    '  {"act":"callout","x":500,"y":500,"title":"卡片标题","text":"必填60~180字干货讲解，基于屏幕真实内容写清是什么/怎么用/核心特点，绝不能写空话！","circle":true,"duration_ms":14000}\n'
+    '  {"act":"bg_subtask","title":"任务简名","cmd":"macOS /bin/zsh 只读/诊断 shell 命令","label":"后台执行"}\n'
+    '  {"act":"recall_memory","query":"关键词","minutes":60,"label":"回溯记忆"}\n'
+    "macOS platform semantics:\n"
+    '- App names are macOS apps (use Chinese names like 备忘录/访达/文本编辑/终端/计算器/预览/系统设置/邮件 too): Safari, Finder (访达), Notes (备忘录), TextEdit (文本编辑), Terminal (终端), Calculator (计算器), Preview (预览), System Settings (系统设置), Mail (邮件), WeChat (微信).\n'
+    '- `hotkey` modifier keys MUST be `cmd`, `option`, `ctrl`, `shift`. Common Mac combos: `["cmd","space"]` 聚焦搜索 Spotlight, `["cmd","c"]` 复制, `["cmd","v"]` 粘贴, `["cmd","a"]` 全选, `["cmd","z"]` 撤销, `["cmd","s"]` 保存, `["cmd","w"]` 关闭窗口, `["cmd","q"]` 退出应用, `["cmd","tab"]` 切换应用.\n'
+    '- `type` with `clear:true` clears the field with `cmd+a` then backspace on macOS.\n'
+    '- `scroll` `dy` direction contract: `dy < 0` scrolls DOWN (向下滚动), `dy > 0` scrolls UP (向上滚动).\n'
+    '- `bg_subtask` `cmd` is a macOS `/bin/zsh -c` shell command (NOT PowerShell/CMD): prefer read-only commands (`ls`, `cat`, `find`, `grep`, `ps`, `df -h`, `sw_vers`); never run destructive commands without explicit user intent (`sensitive:true`).\n'
+    "Rules:\n"
+    "1. SWITCH TO EXISTING DESKTOP APPS WITH `focus_window` FIRST! ALWAYS inspect `WINS` (format: `AppName | WindowTitle`, e.g. `Safari | Apple`, `预览 | 测试窗口`) BEFORE guessing any URL! If the user mentions an app like `Safari` / `访达` / `备忘录` / `文本编辑` / `预览` / `微信` that is ALREADY open in `WINS`, NEVER open a fake website — IMMEDIATELY call `{\"act\":\"focus_window\",\"app\":\"Safari\"}`!\n"
+    "2. LIVE USER STEERING HAS HIGHEST PRIORITY: If `LIVE_USER_STEERING` is present, IMMEDIATELY obey the user's mid-flight correction and abandon any wrong path!\n"
+    "3. AUTONOMOUS LONG-HORIZON STATE LEDGER: Maintain `plan`, `completed`, `next_step`. NEVER set `done:true` until EVERY milestone is VISIBLY COMPLETE on screen! Keep waits short (`<=800ms`, or `1200ms` after opening URLs).\n"
+    "4. REAL EXPLANATIONS ONLY (NEVER FAKE-EXPLAIN!): When user asks to 讲解/总结/解释/介绍 what is on screen, DO NOT just say '已为你讲解' or keep scrolling endlessly! IMMEDIATELY read the actual visible content on screen and write a real 60-160 Chinese-char explanation in BOTH `explanation` AND `callout.text` placed beside the content (`x:520, y:360` or target coords), then set `done:true`!\n"
+    "5. DIRECT URL JUMPS: GitHub search -> `https://github.com/search?q=<kw>&type=repositories`, Bilibili -> `https://search.bilibili.com/all?keyword=<kw>`, Baidu -> `https://www.baidu.com/s?wd=<kw>`. Pass full `https://...` URLs to `open_app` so macOS opens them in the default browser.\n"
+    "6. SELECTIVE EXECUTION: Only return `addressed:false` on unmistakable third-party human chat / meeting talk. NEVER ignore user corrections or complaints.\n"
+    "7. UIA GROUNDING & STUCK RECOVERY: Prefer exact `(x,y)` from `UIA_CONTROLS` (normalized 0..1000). If `STUCK_WARNING` appears, NEVER repeat the same failed action — switch strategy immediately! When an app is not open, use `open_app` or Spotlight via `hotkey` `['cmd','space']`."
+)
+
+SKYDIVE_SYSTEM_CONTROL_MAC = _SKYDIVE_SYSTEM_BASE_MAC + "\nMODE: LIVE CONTROL — act fast with 1-4 batched actions when addressed=true."
+SKYDIVE_SYSTEM_ANNOTATE_MAC = _SKYDIVE_SYSTEM_BASE_MAC + "\nMODE: ANNOTATE-ONLY — DO NOT click or type! Only use `annotate` and `speak` when addressed=true."
+
 
 def _normalize_actions(raw_actions: Any) -> list[dict[str, Any]]:
     """Normalize both canonical `{"act": ...}` and compact shorthand dicts safely."""
@@ -354,7 +400,7 @@ async def _generate_real_screen_explanation(frame_b64: str, user_text: str, fg: 
         "chat_template_kwargs": {"enable_thinking": False},
     }
     try:
-        r = await _http.post(f"{SYSTEM2_VLLM_URL}/chat/completions", json=payload, timeout=18.0)
+        r = await _http.post(f"{SYSTEM2_VLLM_URL}/chat/completions", json=payload, timeout=30.0)
         r.raise_for_status()
         txt = (r.json()["choices"][0]["message"].get("content") or "").strip()
         return re.sub(r"[`*_#]+", "", txt)[:220]
@@ -369,6 +415,7 @@ async def _plan_skydive_windows_batch(
     win_ctx: dict[str, Any],
     annotate_only: bool = False,
     addressee_ctx: dict[str, Any] | None = None,
+    platform: str = "windows",
 ) -> tuple[dict[str, Any] | None, float, str]:
     """Plan a desktop step using the current UI tree, screen and conversation context."""
     sw = int(win_ctx.get("screen_w", 2560))
@@ -396,7 +443,10 @@ async def _plan_skydive_windows_batch(
     use_plan = _should_use_planning_mode(user_text, step=int(actx.get("step", 1)))
     track = "plan" if use_plan else "fast"
 
-    sys_prompt = SKYDIVE_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_SYSTEM_CONTROL
+    if platform == "macos":
+        sys_prompt = SKYDIVE_SYSTEM_ANNOTATE_MAC if annotate_only else SKYDIVE_SYSTEM_CONTROL_MAC
+    else:
+        sys_prompt = SKYDIVE_SYSTEM_ANNOTATE if annotate_only else SKYDIVE_SYSTEM_CONTROL
     step_num = int(actx.get("step", 1))
     stuck_hint = str(actx.get("stuck_hint", ""))
     ledger_plan = actx.get("goal_plan") or []
@@ -506,7 +556,8 @@ class NativeSkydiveSession:
         self.safety_mode: str = "smart"  # "smart" (sensitive-only) | "strict" (every batch) | "auto"
         self.listen_mode: str = "smart"  # "smart" (selective addressee gate!) | "wake" (wake-word) | "always"
         self.annotate_only: bool = False
-        self.tts_engine: str = "client_sapi"  # Instant crystal-clear native Windows TTS (<20ms, zero garble!)
+        self.tts_engine: str = "client_sapi"  # Client-native TTS playback on laptop (<20ms, zero garble!)
+        self.client_platform: str = "windows"  # "windows" (default) or "macos"
         self.voice_key: str = "xiaoxiao"
         self.ptt_active: bool = False
         self.last_addressed_ts: float = 0.0
@@ -784,6 +835,7 @@ class NativeSkydiveSession:
                 win_ctx=ctx,
                 annotate_only=self.annotate_only,
                 addressee_ctx=actx,
+                platform=self.client_platform,
             )
             if plan is None and turn_id == self.turn_id:
                 # 1-time automatic recovery retry if ever truncated
@@ -794,6 +846,7 @@ class NativeSkydiveSession:
                     win_ctx=ctx,
                     annotate_only=self.annotate_only,
                     addressee_ctx=actx,
+                    platform=self.client_platform,
                 )
             if plan is None or turn_id != self.turn_id:
                 await self.speak(turn_id, "这步没解析出来，你可以换种说法告诉我。")
@@ -1253,6 +1306,8 @@ async def ws_skydive_native(ws: WebSocket):
             if mtype == "win_ctx":
                 if data.get("win_ctx"):
                     sess.win_ctx = data["win_ctx"]
+                    if isinstance(sess.win_ctx, dict) and sess.win_ctx.get("platform") == "macos":
+                        sess.client_platform = "macos"
             elif mtype == "frame":
                 b64 = data.get("image_b64", "")
                 if b64:
@@ -1260,6 +1315,8 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.canvas_ts = time.perf_counter()
                 if data.get("win_ctx"):
                     sess.win_ctx = data["win_ctx"]
+                    if isinstance(sess.win_ctx, dict) and sess.win_ctx.get("platform") == "macos":
+                        sess.client_platform = "macos"
                 if sess.pending_frame_fut is not None and not sess.pending_frame_fut.done():
                     sess.pending_frame_fut.set_result({"image_b64": sess.latest_frame_b64, "win_ctx": sess.win_ctx})
                     sess.pending_frame_fut = None
@@ -1275,6 +1332,8 @@ async def ws_skydive_native(ws: WebSocket):
                 # QwenDive v5.0 Edge ASR path: laptop ran SenseVoice-Small int8 + Adaptive CAM++ locally!
                 if data.get("win_ctx"):
                     sess.win_ctx = data["win_ctx"]
+                    if isinstance(sess.win_ctx, dict) and sess.win_ctx.get("platform") == "macos":
+                        sess.client_platform = "macos"
                 ut = str(data.get("text", "")).strip()
                 if ut:
                     print(
@@ -1345,6 +1404,8 @@ async def ws_skydive_native(ws: WebSocket):
                     sess.tts_engine = data["tts_engine"]
                 if "voice_key" in data:
                     sess.voice_key = str(data["voice_key"])
+                if data.get("platform") in ("macos", "windows"):
+                    sess.client_platform = data["platform"]
     except WebSocketDisconnect:
         pass
     finally:
