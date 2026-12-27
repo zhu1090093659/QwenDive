@@ -33,6 +33,7 @@ from fastapi.responses import JSONResponse
 
 if __package__:
     from .approval import contains_sensitive_command, voice_decision
+    from .duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, is_noise_utterance
     from .voice_pipeline import (
         DualStreamingTTS,
         SenseVoiceASR,
@@ -43,6 +44,7 @@ if __package__:
     )
 else:
     from approval import contains_sensitive_command, voice_decision
+    from duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, is_noise_utterance
     from voice_pipeline import (
         DualStreamingTTS,
         SenseVoiceASR,
@@ -71,6 +73,7 @@ _http = httpx.AsyncClient(
     trust_env=SYSTEM2_VLLM_TRUST_ENV,
 )
 _native_sessions: dict[str, "NativeSkydiveSession"] = {}
+_STRATA_SLOT_GATE = StrataSlotGate(cooldown_s=0.55)
 
 # Precomputed G.711 u-law -> int16 PCM lookup table (zero-dependency 0.1ms decode for 3x smaller voice!)
 def _build_ulaw_table() -> np.ndarray:
@@ -431,6 +434,66 @@ async def _generate_real_screen_explanation(frame_b64: str, user_text: str, fg: 
         return ""
 
 
+_STREAM_JSON_FORMAT_HINT = (
+    "\n\n输出格式强制要求：只输出一个紧凑单行 JSON 对象，不要 markdown 代码块、不要解释文字；"
+    "第一个字符是 {、最后一个字符是 }，输出完这个 JSON 立即停止，不要写第二个对象。"
+)
+
+
+def _stream_plan_enabled(platform: str) -> bool:
+    """Production stream-JSON switch: macOS enabled by default unless QWENDIVE_STREAM_PLAN=0."""
+    raw = os.environ.get("QWENDIVE_STREAM_PLAN", "1").strip().lower()
+    if raw in ("0", "false", "off", "no"):
+        return False
+    return platform == "macos"
+
+
+async def _plan_stream_compact_json(
+    payload: dict[str, Any], track: str, slot_gate: StrataSlotGate
+) -> tuple[dict[str, Any], float, str] | None:
+    """Stream SSE without response_format and close the HTTP stream as soon as JSON closes."""
+    await slot_gate.wait_turn()
+    t0 = time.perf_counter()
+    extractor = IncrementalJSONObjectExtractor()
+    closed_cleanly = False
+    try:
+        async with _http.stream("POST", f"{SYSTEM2_VLLM_URL}/chat/completions", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                ds = line[5:].strip()
+                if ds == "[DONE]":
+                    closed_cleanly = True
+                    break
+                try:
+                    ch = json.loads(ds)
+                    choices = ch.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = (choices[0].get("delta") or {}).get("content") or ""
+                except Exception:
+                    continue
+                if delta:
+                    candidate = extractor.feed(delta)
+                    if candidate is not None and extractor.done:
+                        try:
+                            parsed = json.loads(candidate)
+                        except Exception:
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            parsed["actions"] = _normalize_actions(parsed.get("actions"))
+                            return parsed, (time.perf_counter() - t0) * 1000.0, track
+                        return None
+            closed_cleanly = True
+    except asyncio.CancelledError:
+        raise
+    finally:
+        if not closed_cleanly:
+            slot_gate.note_cancel()
+    return None
+
+
 async def _plan_skydive_windows_batch(
     frame_b64: str,
     user_text: str,
@@ -439,8 +502,15 @@ async def _plan_skydive_windows_batch(
     annotate_only: bool = False,
     addressee_ctx: dict[str, Any] | None = None,
     platform: str = "windows",
+    stream_json: bool | None = None,
 ) -> tuple[dict[str, Any] | None, float, str]:
-    """Plan a desktop step using the current UI tree, screen and conversation context."""
+    """Plan a desktop step using the current UI tree, screen and conversation context.
+
+    `stream_json=None` (default) preserves the json_schema contract for existing callers/tests.
+    `stream_json=True` bypasses Strata `structured_chunks` full buffering and aborts the stream
+    on the first complete JSON object; unclosed/invalid stream output falls back once to json_schema.
+    `run_turn` passes `_stream_plan_enabled(self.client_platform)` (QWENDIVE_STREAM_PLAN=1 on macOS).
+    """
     sw = int(win_ctx.get("screen_w", 2560))
     sh = int(win_ctx.get("screen_h", 1440))
     fg = win_ctx.get("foreground_title", "(unknown)")
@@ -512,6 +582,29 @@ async def _plan_skydive_windows_batch(
             "json_schema": {"name": "qwendive_step", "schema": QWENDIVE_STEP_SCHEMA},
         },
     }
+    if stream_json is True:
+        stream_payload = dict(payload)
+        stream_payload.pop("response_format", None)
+        stream_payload["stream"] = True
+        stream_payload["temperature"] = 0.1
+        stream_payload["stop"] = ["\n\n\n"]
+        # Keep system prompt byte-identical for prefix cache; append format rule to user text.
+        stream_payload["messages"] = [
+            payload["messages"][0],
+            {
+                "role": "user",
+                "content": [
+                    payload["messages"][1]["content"][0],
+                    {"type": "text", "text": user_prompt + _STREAM_JSON_FORMAT_HINT},
+                ],
+            },
+        ]
+        streamed = await _plan_stream_compact_json(stream_payload, track, _STRATA_SLOT_GATE)
+        if streamed is not None:
+            return streamed
+        print(f"[STREAM-PLAN-FALLBACK] track={track} falling back to json_schema", flush=True)
+        await _STRATA_SLOT_GATE.wait_turn()
+
     t0 = time.perf_counter()
     buf = ""
     async with _http.stream("POST", f"{SYSTEM2_VLLM_URL}/chat/completions", json=payload) as resp:
@@ -609,6 +702,15 @@ class NativeSkydiveSession:
         self.closed = False
         self.early_preempt_fired = False
         self._ptt_chunks: list[np.ndarray] = []
+        self.planning_in_flight: bool = False
+        self._plan_seq: int = 0
+        self.goal_text: str = ""
+        self.last_partial_text: str = ""
+        self.last_partial_ts: float = 0.0
+        self.last_preempt_ts: float = 0.0
+        self.tts_playing: bool = False
+        self.last_speak_ts: float = 0.0
+        self.slot_gate: StrataSlotGate = _STRATA_SLOT_GATE
 
     async def send_json(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -631,6 +733,7 @@ class NativeSkydiveSession:
             self.vad.set_ai_speaking(True)
         if self.tts_engine == "client_sapi" or self.tts is None:
             # Instant (<20ms) zero-garble local Windows SAPI5 playback directly on the user's laptop!
+            self.last_speak_ts = time.perf_counter()
             await self.send_json({"type": "speak_text", "turn_id": turn_id, "text": clean_txt})
             return
         ab, mime, ms = await self.tts.synthesize_clause(clean_txt, engine=self.tts_engine, voice_key=self.voice_key)
@@ -777,21 +880,60 @@ class NativeSkydiveSession:
             return {"ok": False, "error": "client_timeout"}
 
     async def trigger_barge_in(self, reason: str) -> None:
+        was_planning = self.planning_in_flight
         self.turn_id += 1
+        self._plan_seq += 1
+        self.planning_in_flight = False
+        self.goal_text = ""
+        self.tts_playing = False
+        self.last_speak_ts = 0.0
         self.turn_queue.clear()
         self.live_steering.clear()
+        if reason in ("partial_stop", "preempt_partial"):
+            self.last_preempt_ts = time.perf_counter()
+        if was_planning:
+            self.slot_gate.note_cancel()
         if self.pending_approval_ev is not None:
             self.pending_approval_ok = False
             self.pending_approval_ev.set()
         if self.active_task is not None and not self.active_task.done():
             self.active_task.cancel()
-            self.active_task = None
+        self.active_task = None
         for fut in list(self.pending_exec.values()):
             if not fut.done():
                 fut.set_result({"ok": False, "error": "aborted"})
         self.pending_exec.clear()
         await self.send_json({"type": "barge_in", "turn_id": self.turn_id, "reason": reason})
         await self.send_json({"type": "state", "state": "interrupted", "caption": f"⚡ 已中断 ({reason})"})
+
+    async def handle_partial_utterance(self, text: str) -> str:
+        """Local-only partial ASR gate (zero LLM calls); returns `"ignore"`, `"stop"`, or `"preempt"`."""
+        clean = (text or "").strip()
+        self.last_partial_text = clean
+        self.last_partial_ts = time.perf_counter()
+        if not clean:
+            return "ignore"
+        is_active = (self.active_task is not None and not self.active_task.done()) or self.planning_in_flight
+        now = time.perf_counter()
+        is_speaking = self.tts_playing or (self.last_speak_ts > 0.0 and (now - self.last_speak_ts) < 3.0)
+        action = classify_partial(
+            clean,
+            is_active=is_active,
+            planning_in_flight=self.planning_in_flight,
+            goal_text=self.goal_text,
+            is_speaking=is_speaking,
+            early_preempt_fn=has_early_preempt,
+        )
+        print(
+            f"[LOCAL-PARTIAL] action={action} planning={int(self.planning_in_flight)} active={int(is_active)} "
+            f"text={clean[:60]!r} t={time.time():.3f}",
+            flush=True,
+        )
+        if action == "stop":
+            await self.trigger_barge_in("partial_stop")
+        elif action == "preempt":
+            await self.trigger_barge_in("preempt_partial")
+        return action
 
     async def run_turn(
         self,
@@ -808,6 +950,7 @@ class NativeSkydiveSession:
         """Autonomous long-horizon loop (up to 12 steps) with post-action fresh-frame sync, UIA, callouts & stuck recovery."""
         self.history = []
         self.live_steering.clear()
+        self.goal_text = user_text
         goal_plan: list[str] = []
         goal_completed: list[str] = []
         last_action_sig = ""
@@ -851,17 +994,20 @@ class NativeSkydiveSession:
                 "force_addressed": force_addressed or (step > 1) or (self.listen_mode == "always") or bool(override_frame_b64),
             }
 
-            plan, plan_ms, track = await _plan_skydive_windows_batch(
-                frame_b64=frame_b64,
-                user_text=user_text,
-                history=self.history,
-                win_ctx=ctx,
-                annotate_only=self.annotate_only,
-                addressee_ctx=actx,
-                platform=self.client_platform,
+            use_stream = _stream_plan_enabled(self.client_platform)
+            await self.slot_gate.wait_turn()
+            if turn_id != self.turn_id:
+                return
+            self._plan_seq += 1
+            my_plan_seq = self._plan_seq
+            self.planning_in_flight = True
+            t_p0 = time.perf_counter()
+            print(
+                f"[PLAN-BEGIN] turn={turn_id} step={step} stream={int(use_stream)} "
+                f"t={time.time():.3f} goal={user_text[:40]!r}",
+                flush=True,
             )
-            if plan is None and turn_id == self.turn_id:
-                # 1-time automatic recovery retry if ever truncated
+            try:
                 plan, plan_ms, track = await _plan_skydive_windows_batch(
                     frame_b64=frame_b64,
                     user_text=user_text,
@@ -870,6 +1016,37 @@ class NativeSkydiveSession:
                     annotate_only=self.annotate_only,
                     addressee_ctx=actx,
                     platform=self.client_platform,
+                    stream_json=use_stream,
+                )
+                if plan is None and turn_id == self.turn_id:
+                    # 1-time automatic recovery retry if ever truncated
+                    await self.slot_gate.wait_turn()
+                    plan, plan_ms, track = await _plan_skydive_windows_batch(
+                        frame_b64=frame_b64,
+                        user_text=user_text,
+                        history=self.history,
+                        win_ctx=ctx,
+                        annotate_only=self.annotate_only,
+                        addressee_ctx=actx,
+                        platform=self.client_platform,
+                        stream_json=use_stream,
+                    )
+            except asyncio.CancelledError:
+                self.slot_gate.note_cancel()
+                print(
+                    f"[PLAN-CANCEL] turn={turn_id} step={step} elapsed_ms={(time.perf_counter() - t_p0) * 1000.0:.0f} "
+                    f"t={time.time():.3f}",
+                    flush=True,
+                )
+                raise
+            finally:
+                if self._plan_seq == my_plan_seq:
+                    self.planning_in_flight = False
+            if plan is not None and turn_id == self.turn_id:
+                print(
+                    f"[PLAN-OK] turn={turn_id} step={step} track={track} llm={plan_ms:.0f}ms "
+                    f"stream={int(use_stream)} t={time.time():.3f}",
+                    flush=True,
                 )
             if plan is None or turn_id != self.turn_id:
                 await self.speak(turn_id, "这步没解析出来，你可以换种说法告诉我。")
@@ -1105,11 +1282,22 @@ class NativeSkydiveSession:
             await self.trigger_barge_in("voice_stop")
             return
 
-        # 2. Layer 1 + Layer 2 Fast Addressee Gate (<0.2 ms)
+        # 2. Layer 1 + Layer 2 Fast Addressee Gate (<0.2 ms), bypassed briefly right after partial preempt
+        #    so the final transcript arriving tens/hundreds of ms after partial preempt is never eaten
+        #    by fragment/followup gating; late stop-word echoes and pure noise are dropped locally.
+        recently_preempted = self.last_preempt_ts > 0.0 and (time.perf_counter() - self.last_preempt_ts) <= 2.0
+        force_addr = False
+        if recently_preempted:
+            compact = re.sub(r"[\W_]+", "", clean).lower()
+            stop_echo = (has_early_preempt(clean) and len(compact) <= 8) or any(aw in clean for aw in abort_words)
+            if stop_echo or is_noise_utterance(clean):
+                print(f"[PREEMPT-FINAL-SUPPRESS] text={clean!r}", flush=True)
+                return
+            force_addr = True
         in_followup = (self.last_addressed_ts > 0) and ((time.perf_counter() - self.last_addressed_ts) <= 15.0)
         fg_now = str(self.win_ctx.get("foreground_title", ""))
         in_call_now = is_in_call_app(fg_now)
-        if not force_direct and not override_frame_b64:
+        if not force_direct and not override_frame_b64 and not recently_preempted:
             dec, reason = fast_addressee_screen(
                 clean,
                 rms_peak=rms_peak,
@@ -1127,7 +1315,7 @@ class NativeSkydiveSession:
                 await self.send_json({"type": "ignored", "text": clean, "reason": reason, "llm_ms": 0.0})
                 return
             force_addr = dec == "pass"
-        else:
+        elif force_direct or override_frame_b64:
             force_addr = True
 
         item = {
@@ -1164,32 +1352,38 @@ class NativeSkydiveSession:
     def _launch_turn_chain(self, first_item: dict[str, Any]) -> None:
         self.turn_id += 1
         my_turn = self.turn_id
+        self.goal_text = str(first_item.get("text", ""))
 
         async def _chain() -> None:
             cur: dict[str, Any] | None = first_item
-            while cur is not None and my_turn == self.turn_id and not self.closed:
-                try:
-                    if cur["force_addr"]:
-                        await self.send_json(
-                            {"type": "transcript_final", "turn_id": my_turn, "text": cur["text"], "asr_ms": round(cur["asr_ms"], 1)}
+            try:
+                while cur is not None and my_turn == self.turn_id and not self.closed:
+                    self.goal_text = str(cur["text"])
+                    try:
+                        if cur["force_addr"]:
+                            await self.send_json(
+                                {"type": "transcript_final", "turn_id": my_turn, "text": cur["text"], "asr_ms": round(cur["asr_ms"], 1)}
+                            )
+                        await self.run_turn(
+                            my_turn,
+                            cur["text"],
+                            force_addressed=cur["force_addr"],
+                            rms_peak=cur["rms_peak"],
+                            override_frame_b64=cur["override_frame_b64"],
+                            aed_tags=cur["aed_tags"],
+                            memory_recent=cur["memory_recent"],
+                            utt_id=cur.get("utt_id", ""),
+                            voiceprint_zone=cur.get("voiceprint_zone", "owner"),
                         )
-                    await self.run_turn(
-                        my_turn,
-                        cur["text"],
-                        force_addressed=cur["force_addr"],
-                        rms_peak=cur["rms_peak"],
-                        override_frame_b64=cur["override_frame_b64"],
-                        aed_tags=cur["aed_tags"],
-                        memory_recent=cur["memory_recent"],
-                        utt_id=cur.get("utt_id", ""),
-                        voiceprint_zone=cur.get("voiceprint_zone", "owner"),
-                    )
-                except asyncio.CancelledError:
-                    return
-                except Exception as e:
-                    await self.send_json({"type": "state", "state": "listening", "caption": f"异常: {e}"})
-                # Seamlessly drain any speech the user recorded WHILE we were executing!
-                cur = self.turn_queue.pop(0) if self.turn_queue else None
+                    except asyncio.CancelledError:
+                        return
+                    except Exception as e:
+                        await self.send_json({"type": "state", "state": "listening", "caption": f"异常: {e}"})
+                    # Seamlessly drain any speech the user recorded WHILE we were executing!
+                    cur = self.turn_queue.pop(0) if self.turn_queue else None
+            finally:
+                if my_turn == self.turn_id:
+                    self.goal_text = ""
 
         self.active_task = asyncio.create_task(_chain())
 
@@ -1360,8 +1554,13 @@ async def ws_skydive_native(ws: WebSocket):
                 if fut is not None and not fut.done():
                     fut.set_result(data)
             elif mtype == "tts_state":
+                sess.tts_playing = bool(data.get("playing", False))
                 if sess.vad is not None:
-                    sess.vad.set_ai_speaking(bool(data.get("playing", False)), tail_cooldown_s=0.22)
+                    sess.vad.set_ai_speaking(sess.tts_playing, tail_cooldown_s=0.22)
+            elif mtype == "local_partial":
+                ptxt = str(data.get("text", "")).strip()
+                if ptxt:
+                    await sess.handle_partial_utterance(ptxt)
             elif mtype == "local_transcript":
                 # QwenDive v5.0 Edge ASR path: laptop ran SenseVoice-Small int8 + Adaptive CAM++ locally!
                 if data.get("win_ctx"):

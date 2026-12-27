@@ -112,3 +112,9 @@ sudo ufw allow from 100.64.0.0/10 to any port 8151 proto tcp comment "QwenDive g
 ```
 
 本次部署已添加以上两条规则，并已从 Mac 实测 `https://192.168.31.50:8151/api/health` 返回 `vlm_ok: true`。
+
+## 全双工流式规划开关（QWENDIVE_STREAM_PLAN）
+
+网关对 Mac 平台默认开启流式紧凑 JSON 规划（`QWENDIVE_STREAM_PLAN` 默认 `1`）：不传 `response_format`，用增量括号配对在首个 JSON 对象闭合时立即返回并断流取消后续生成；失败自动回退一次 `json_schema`。同时网关支持客户端上行 `{"type":"local_partial","text":"..."}` 实现 partial 急停（`partial_stop`）与规划期软抢占（`preempt_partial`）。
+
+回退原 `json_schema` 规划：在 `/home/zcl/apps/qwendive/.env` 中追加 `QWENDIVE_STREAM_PLAN=0`，然后执行 `systemctl --user restart qwendive-gateway.service`（不影响 Strata 服务）。
