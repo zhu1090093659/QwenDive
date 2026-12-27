@@ -28,7 +28,7 @@ final class FeedbackSoundPlayer {
     }
 
     private init() {
-        self.enabledStorage = UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? true
+        self.enabledStorage = UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? false
     }
 
     func play(_ cue: Cue, force: Bool = false) {
