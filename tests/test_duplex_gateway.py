@@ -388,6 +388,7 @@ def _make_session(cooldown_s=0.0):
         sess = gateway.NativeSkydiveSession(ws, None, None)
     sess.slot_gate = StrataSlotGate(cooldown_s=cooldown_s)
     sess.client_platform = 'macos'
+    sess.jev_router = False
     return sess, ws
 
 
