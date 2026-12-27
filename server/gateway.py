@@ -10,13 +10,22 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from server.approval import contains_sensitive_command, voice_decision
-from server.duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, compact_utterance, is_noise_utterance
-from server.jev_router import (
-    JevRouter, action_display_label, build_search_url, close_jev_router,
-    get_jev_router, has_page_input, is_explicit_page_box_request, match_direct_open_app, sanitize_actions,
-)
-from server.voice_pipeline import PURE_FILLER_EXACT, fast_addressee_screen, has_early_preempt, is_in_call_app
+if __package__:
+    from .approval import contains_sensitive_command, voice_decision
+    from .duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, compact_utterance, is_noise_utterance
+    from .jev_router import (
+        JevRouter, action_display_label, build_search_url, close_jev_router,
+        get_jev_router, has_page_input, is_explicit_page_box_request, match_direct_open_app, sanitize_actions,
+    )
+    from .voice_pipeline import PURE_FILLER_EXACT, fast_addressee_screen, has_early_preempt, is_in_call_app
+else:
+    from approval import contains_sensitive_command, voice_decision
+    from duplex_runtime import IncrementalJSONObjectExtractor, StrataSlotGate, classify_partial, compact_utterance, is_noise_utterance
+    from jev_router import (
+        JevRouter, action_display_label, build_search_url, close_jev_router,
+        get_jev_router, has_page_input, is_explicit_page_box_request, match_direct_open_app, sanitize_actions,
+    )
+    from voice_pipeline import PURE_FILLER_EXACT, fast_addressee_screen, has_early_preempt, is_in_call_app
 
 SYSTEM2_VLLM_URL = os.environ.get("QWENDIVE_VLLM_URL", "http://127.0.0.1:8145/v1").rstrip("/")
 SYSTEM2_MODEL = os.environ.get("QWENDIVE_VLLM_MODEL", "Qwen4-35B-A3B-FP8")
