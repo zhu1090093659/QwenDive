@@ -65,32 +65,6 @@ final class PhysicalActionPerformer {
             usleep(50_000)
             return "click(\(px),\(py))"
 
-    // Hit-test AX controls at screen point without moving the pointer. Walks up to 5 parents
-    // to find an element advertising AXPress, with tight IPC timeouts so apps cannot stall us.
-    func tryAXPress(at point: CGPoint) -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        let sysWide = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sysWide, 0.08)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(sysWide, Float32(point.x), Float32(point.y), &hit) == .success, let start = hit else {
-            return false
-        }
-        var current: AXUIElement? = start
-        for _ in 0..<5 {
-            guard let el = current else { break }
-            AXUIElementSetMessagingTimeout(el, 0.08)
-            var names: CFArray?
-            if AXUIElementCopyActionNames(el, &names) == .success, let arr = names as? [String], arr.contains("AXPress") {
-                return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
-            }
-            var parentVal: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentVal) == .success,
-                  let pv = parentVal, CFGetTypeID(pv) == AXUIElementGetTypeID() else { break }
-            current = unsafeBitCast(pv, to: AXUIElement.self)
-        }
-        return false
-    }
-
         case "double_click":
             let (px, py) = MacCoords.pointFromNormalized(x: action.x, y: action.y, screenW: screenW, screenH: screenH)
             smoothMove(to: CGPoint(x: px, y: py))
@@ -118,21 +92,30 @@ final class PhysicalActionPerformer {
             let xn = MacCoords.clamp01k(action.x ?? 500)
             let yn = MacCoords.clamp01k(action.y ?? 500)
             let clickFirst = action.clickFirst ?? true
+            if abortFlag() { throw makeError("已中断") }
             if clickFirst && (xn != 500 || yn != 500) {
                 let (px, py) = MacCoords.pointFromNormalized(x: xn, y: yn, screenW: screenW, screenH: screenH)
-                smoothMove(to: CGPoint(x: px, y: py))
+                let target = CGPoint(x: px, y: py)
+                tryAXFocusInput(at: target)
+                if abortFlag() { throw makeError("已中断") }
+                smoothMove(to: target)
                 leftClickOnce(clickState: 1)
-                usleep(30_000)
+                usleep(120_000)
             }
             if action.clear == true {
+                if abortFlag() { throw makeError("已中断") }
                 postHotkey(keys: ["cmd", "a"])
+                usleep(40_000)
                 postHotkey(keys: ["backspace"])
+                usleep(40_000)
             }
+            if abortFlag() { throw makeError("已中断") }
             postUnicodeText(text)
+            usleep(60_000)
             if action.pressEnter == true {
                 postHotkey(keys: ["return"])
+                usleep(120_000)
             }
-            usleep(25_000)
             return "type:\(String(text.prefix(20)))"
 
         case "hotkey":
@@ -150,6 +133,60 @@ final class PhysicalActionPerformer {
 
         default:
             throw makeError("不支持的动作: \(action.act)")
+        }
+    }
+
+    // Hit-test AX controls at screen point without moving the pointer. Walks up to 5 parents
+    // to find an element advertising AXPress, with tight IPC timeouts so apps cannot stall us.
+    func tryAXPress(at point: CGPoint) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let sysWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sysWide, 0.08)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(sysWide, Float32(point.x), Float32(point.y), &hit) == .success, let start = hit else {
+            return false
+        }
+        var current: AXUIElement? = start
+        for _ in 0..<5 {
+            guard let el = current else { break }
+            AXUIElementSetMessagingTimeout(el, 0.08)
+            var names: CFArray?
+            if AXUIElementCopyActionNames(el, &names) == .success, let arr = names as? [String], arr.contains("AXPress") {
+                return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+            }
+            var parentVal: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentVal) == .success,
+                  let pv = parentVal, CFGetTypeID(pv) == AXUIElementGetTypeID() else { break }
+            current = unsafeBitCast(pv, to: AXUIElement.self)
+        }
+        return false
+    }
+
+    // Best-effort AX focus for text inputs at screen point. Never calls AXPress on inputs.
+    // Checks hit element plus up to 2 ancestor levels with tight IPC timeouts so apps cannot stall us.
+    func tryAXFocusInput(at point: CGPoint) {
+        guard AXIsProcessTrusted() else { return }
+        let sysWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sysWide, 0.08)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(sysWide, Float32(point.x), Float32(point.y), &hit) == .success, let start = hit else {
+            return
+        }
+        var current: AXUIElement? = start
+        for _ in 0..<3 {
+            guard let el = current else { break }
+            AXUIElementSetMessagingTimeout(el, 0.08)
+            var roleVal: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleVal) == .success,
+               let role = roleVal as? String,
+               AXRoleMapper.isTextInputRole(role) {
+                AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                return
+            }
+            var parentVal: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentVal) == .success,
+                  let pv = parentVal, CFGetTypeID(pv) == AXUIElementGetTypeID() else { break }
+            current = unsafeBitCast(pv, to: AXUIElement.self)
         }
     }
 
@@ -217,6 +254,7 @@ final class PhysicalActionPerformer {
                 }
                 usleep(8_000)
             }
+            usleep(20_000)
             return
         }
 
@@ -241,23 +279,14 @@ final class PhysicalActionPerformer {
             }
             usleep(8_000)
         }
+        usleep(20_000)
     }
 
     // Unicode string injection bypasses keyboard layout and IME, so Chinese text never produces wrong glyphs.
     func postUnicodeText(_ text: String) {
         guard !text.isEmpty else { return }
-        // Group into small character chunks (<= 20 UTF-16 units) without splitting surrogate pairs.
-        var chunks: [String] = []
-        var cur = ""
-        for ch in text {
-            if cur.utf16.count + String(ch).utf16.count > 20 && !cur.isEmpty {
-                chunks.append(cur)
-                cur = ""
-            }
-            cur.append(ch)
-        }
-        if !cur.isEmpty { chunks.append(cur) }
-
+        // Small batches (<=16 Characters, <=20 UTF-16 units) on Character boundaries, 15ms apart.
+        let chunks = MacTextBatcher.batches(for: text, maxCharacters: 16, maxUTF16Units: 20)
         for chunk in chunks {
             let units = Array(chunk.utf16)
             guard !units.isEmpty else { continue }
@@ -267,12 +296,13 @@ final class PhysicalActionPerformer {
                     down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: base)
                     down.post(tap: .cghidEventTap)
                 }
+                usleep(5_000)
                 if let up = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: false) {
                     up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: base)
                     up.post(tap: .cghidEventTap)
                 }
             }
-            usleep(4_000)
+            usleep(15_000)
         }
     }
 
@@ -381,9 +411,12 @@ final class PhysicalActionPerformer {
                 return "open:\(name)"
             }
         }
-        if (name.hasPrefix("http://") || name.hasPrefix("https://")), let url = URL(string: name) {
-            if runOpenTool(arguments: [url.absoluteString]) {
-                return "open:\(name)"
+        if name.hasPrefix("http://") || name.hasPrefix("https://") {
+            if let url = AppMapping.webURL(from: name) {
+                let encodedURL = url.absoluteString
+                if NSWorkspace.shared.open(url) || runOpenTool(arguments: [encodedURL]) {
+                    return "open:\(name)"
+                }
             }
         }
 

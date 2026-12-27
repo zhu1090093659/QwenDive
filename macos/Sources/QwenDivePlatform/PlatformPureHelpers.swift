@@ -211,6 +211,43 @@ enum AXRoleMapper {
     static func isOtherInteractiveRole(_ role: String) -> Bool {
         ["AXSlider", "AXStepper", "AXIncrementor", "AXColorWell", "AXProgressIndicator", "AXDateTimeArea"].contains(role)
     }
+
+    static func isTextInputRole(_ role: String) -> Bool {
+        ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
+    }
+}
+
+// MARK: - Unicode text batching (pure, Character-boundary safe)
+
+enum MacTextBatcher {
+    // Splits on Character boundaries into batches of at most maxCharacters Characters and
+    // at most maxUTF16Units UTF-16 units per CGEvent (CGEventKeyboardSetUnicodeString cap is 20 units).
+    static func batches(for text: String, maxCharacters: Int = 16, maxUTF16Units: Int = 20) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let maxChars = max(1, maxCharacters)
+        let maxUnits = max(1, maxUTF16Units)
+        var result: [String] = []
+        var current = ""
+        var currentChars = 0
+        var currentUnits = 0
+        for ch in text {
+            let chStr = String(ch)
+            let chUnits = chStr.utf16.count
+            if !current.isEmpty && (currentChars + 1 > maxChars || currentUnits + chUnits > maxUnits) {
+                result.append(current)
+                current = ""
+                currentChars = 0
+                currentUnits = 0
+            }
+            current.append(ch)
+            currentChars += 1
+            currentUnits += chUnits
+        }
+        if !current.isEmpty {
+            result.append(current)
+        }
+        return result
+    }
 }
 
 // MARK: - App alias mapping and web search URL building
@@ -323,5 +360,21 @@ enum AppMapping {
         allowed.remove(charactersIn: "&=+?/#")
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
         return URL(string: "\(base)?\(param)=\(encoded)")
+    }
+
+    // Preserves URL structure delimiters (: / ? & = % # + etc.) while percent-encoding Chinese, spaces, and unsafe chars.
+    static func percentEncodedURLString(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.insert(charactersIn: ":/?&=%+#@,;!$*'()-._~")
+        return trimmed.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmed
+    }
+
+    static func webURL(from raw: String) -> URL? {
+        let encoded = percentEncodedURLString(from: raw)
+        if let url = URL(string: encoded), url.scheme != nil, url.host != nil {
+            return url
+        }
+        return URL(string: raw)
     }
 }
