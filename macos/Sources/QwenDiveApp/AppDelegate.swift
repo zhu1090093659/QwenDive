@@ -35,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMainMenu()
         parseLaunchArguments()
 
+        if CommandLine.arguments.contains("--render-island-preview") {
+            exit(renderIslandDesignPreviewPNG(to: "/tmp/qd_island_design_preview.png") ? 0 : 1)
+        }
+
         config = AppConfig.load()
         let cleanServer = sanitizedServerURL(config.serverURL)
         appState = AppState(serverURLDisplay: cleanServer)
@@ -234,8 +238,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.appState.applySettings(self?.sessionEngine.settings ?? UserSettings())
                 },
                 onVoiceReply: { [weak self] enabled in
-                    self?.sessionEngine.setVoiceReplyEnabled(enabled)
-                    self?.appState.applySettings(self?.sessionEngine.settings ?? UserSettings())
+                    guard let self else { return }
+                    let wasActive = self.sessionEngine.sessionActive
+                    self.sessionEngine.setVoiceReplyEnabled(enabled)
+                    self.appState.applySettings(self.sessionEngine.settings)
+                    // Restart capture so VoiceProcessingIO AEC and Core duplex gate apply immediately
+                    // (Core conservatively keeps legacy gate on mid-session toggle).
+                    if wasActive {
+                        self.sessionEngine.setSessionActive(false)
+                        self.sessionEngine.setSessionActive(true)
+                    }
                 },
                 onVoiceprint: { [weak self] enabled in
                     self?.sessionEngine.setVoiceprintEnabled(enabled)
@@ -341,6 +353,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cb.buildAnnotatedFrameBase64 = { [weak self] in
             guard let self else { return nil }
             return self.overlayController.buildAnnotatedFrameBase64()
+        }
+
+        cb.onVoiceLevel = { [weak self] level in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.appState.voiceLevel = max(0, min(1, level))
+            }
+        }
+
+        cb.onLiveTranscript = { [weak self] text in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.appState.liveTranscript = text
+            }
         }
 
         sessionEngine.callbacks = cb

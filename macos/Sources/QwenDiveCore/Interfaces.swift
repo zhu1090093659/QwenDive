@@ -130,6 +130,13 @@ public protocol PlatformServices: AnyObject {
     func stopHotkeyMonitoring()
 
     func performShortcut(_ action: LocalShortcutAction)
+
+    // Full-duplex realtime hooks (default no-op for non-streaming implementations).
+    // onPartialText emits live streaming ASR partial text while user speaks (throttled by producer).
+    // onVoiceLevel emits smoothed microphone input level 0..1 for waveform animation (~20 Hz max).
+    func setRealtimeHooks(onPartialText: @escaping (String) -> Void, onVoiceLevel: @escaping (Float) -> Void)
+    // Toggle macOS VoiceProcessingIO (system AEC) for speaker-duplex mode; applies on next startListening.
+    func setVoiceProcessingEnabled(_ enabled: Bool)
 }
 
 public extension PlatformServices {
@@ -149,6 +156,8 @@ public extension PlatformServices {
     func startHotkeyMonitoring(onRedPen: @escaping () -> Void, onEscape: @escaping () -> Void) {}
     func stopHotkeyMonitoring() {}
     func performShortcut(_ action: LocalShortcutAction) {}
+    func setRealtimeHooks(onPartialText: @escaping (String) -> Void, onVoiceLevel: @escaping (Float) -> Void) {}
+    func setVoiceProcessingEnabled(_ enabled: Bool) {}
 }
 
 // MARK: - Core sub-services (implemented by QwenDiveCore agent)
@@ -218,6 +227,8 @@ public final class SessionUICallbacks {
     public var onVoiceprintStatus: (Bool, String) -> Void
     public var onIgnored: (String, String) -> Void
     public var onRedPenModeChanged: (Bool) -> Void
+    public var onVoiceLevel: (Float) -> Void
+    public var onLiveTranscript: (String) -> Void
     // App-owned hook: if user drew red ink, composite it onto a fresh screenshot, clear canvas, return base64; else nil.
     public var buildAnnotatedFrameBase64: (() -> String?)?
     public init() {
@@ -231,6 +242,8 @@ public final class SessionUICallbacks {
         self.onVoiceprintStatus = { _, _ in }
         self.onIgnored = { _, _ in }
         self.onRedPenModeChanged = { _ in }
+        self.onVoiceLevel = { _ in }
+        self.onLiveTranscript = { _ in }
         self.buildAnnotatedFrameBase64 = nil
     }
 }

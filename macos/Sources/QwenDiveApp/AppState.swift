@@ -23,6 +23,8 @@ final class AppState: ObservableObject {
     @Published var gatewayReady: Bool = false
     @Published var serverState: String = "sleeping"
     @Published var caption: String = "待唤醒"
+    @Published var liveTranscript: String = ""
+    @Published var voiceLevel: Float = 0
     @Published var voiceprintEnabled: Bool = true
     @Published var voiceprintStatus: String = ""
     @Published var listenMode: String = "smart"

@@ -36,6 +36,13 @@ public final class SessionEngine: SessionControlling {
     private var _lastUttId = ""
     private var _currentSpeakingText = ""
     private var winCtxTimer: DispatchSourceTimer?
+    // Queue-confined to sessionQueue.
+    private var duplexGatekeeper = DuplexGatekeeper()
+    private var _realtimeHooksInstalled = false
+    // Protected by lock: true only when mic capture runs with system voice processing active.
+    private var voiceProcessingAECEnabled = false
+    private var _lastPartialInterruptText = ""
+    private var _lastPartialInterruptUptime: TimeInterval = -1000
 
     private static let wakeWords: [String] = [
         "hey qwendive", "hey skydive", "qwen dive", "sky dive",
@@ -43,6 +50,9 @@ public final class SessionEngine: SessionControlling {
         "电脑助手", "助手", "人工智能", "ai助手",
     ]
     private static let followupWindow: TimeInterval = 15.0
+
+    // Partial intent that most recently triggered (or was absorbed by cooldown of) local early-stop.
+    var lastPartialInterruptIntent: String { withLock { _lastPartialInterruptText } }
 
     public init(
         config: AppConfig,
@@ -106,6 +116,9 @@ public final class SessionEngine: SessionControlling {
             guard !self._started else { return }
             self._started = true
             self.installSpeakerCallbacks()
+            self.installRealtimeHooks()
+            let voiceReplyOn = self.withLock { self._settings.voiceReplyEnabled }
+            self.platform.setVoiceProcessingEnabled(voiceReplyOn)
 
             self.transport.onEvent = { [weak self] event in
                 guard let self else { return }
@@ -151,6 +164,10 @@ public final class SessionEngine: SessionControlling {
             self.platform.stopListening()
             self.platform.stopSpeaking()
             self.platform.setMicrophoneGateMuted(false)
+            self.withLock { self.voiceProcessingAECEnabled = false }
+            self.duplexGatekeeper.reset()
+            self.callbacks.onVoiceLevel(0)
+            self.callbacks.onLiveTranscript("")
             self.subtasks.cancelAll()
             self.callbacks.onApprovalClosed()
             self.platform.stopHotkeyMonitoring()
@@ -168,6 +185,8 @@ public final class SessionEngine: SessionControlling {
                 self.withLock { self._abortFlag = false }
                 let needStartMic = self.withLock { !self._listening }
                 if needStartMic {
+                    let voiceReplyOn = self.withLock { self._settings.voiceReplyEnabled }
+                    self.platform.setVoiceProcessingEnabled(voiceReplyOn)
                     self.platform.startListening(
                         onTranscript: { [weak self] info in
                             guard let self else { return }
@@ -175,10 +194,13 @@ public final class SessionEngine: SessionControlling {
                         },
                         onPartial: { [weak self] text in
                             guard let self else { return }
-                            self.onSessionQueue { self.handlePartial(text) }
+                            self.onSessionQueueAsync { self.handlePartial(text) }
                         }
                     )
-                    self.withLock { self._listening = true }
+                    self.withLock {
+                        self._listening = true
+                        self.voiceProcessingAECEnabled = voiceReplyOn
+                    }
                 }
                 self.sendConfigAll()
                 self.callbacks.onState("listening", "聆听中")
@@ -197,6 +219,10 @@ public final class SessionEngine: SessionControlling {
                 self.stopWinCtxTimer()
                 self.platform.stopSpeaking()
                 self.platform.setMicrophoneGateMuted(false)
+                self.withLock { self.voiceProcessingAECEnabled = false }
+                self.duplexGatekeeper.reset()
+                self.callbacks.onVoiceLevel(0)
+                self.callbacks.onLiveTranscript("")
                 self.callbacks.onApprovalClosed()
                 self.callbacks.onState("sleeping", "休眠中")
             }
@@ -245,7 +271,33 @@ public final class SessionEngine: SessionControlling {
     }
 
     public func setVoiceReplyEnabled(_ enabled: Bool) {
-        withLock { _settings.voiceReplyEnabled = enabled }
+        onSessionQueue {
+            self.withLock { self._settings.voiceReplyEnabled = enabled }
+            self.platform.setVoiceProcessingEnabled(enabled)
+            if !enabled {
+                self.withLock { self.voiceProcessingAECEnabled = false }
+                if self.withLock({ self._isSpeaking }) {
+                    self.platform.setMicrophoneGateMuted(true)
+                }
+            } else if !self.withLock({ self._listening }) {
+                // Mic is not capturing yet; next startListening runs with voice processing enabled.
+                self.withLock { self.voiceProcessingAECEnabled = true }
+            }
+            // If already listening without AEC, Platform applies AEC on next startListening; keep the
+            // conservative mic gate until AEC is actually active on the capture stream.
+        }
+    }
+
+    // Internal override for host/tests to force duplex gate policy once AEC is live on capture.
+    func setVoiceProcessingAECEnabled(_ enabled: Bool) {
+        onSessionQueue {
+            self.withLock { self.voiceProcessingAECEnabled = enabled }
+            if enabled {
+                self.platform.setVoiceProcessingEnabled(true)
+            } else if self.withLock({ self._isSpeaking }) {
+                self.platform.setMicrophoneGateMuted(true)
+            }
+        }
     }
 
     public func resetVoiceprint() {
@@ -286,6 +338,14 @@ public final class SessionEngine: SessionControlling {
     private func onSessionQueue<T>(_ body: () -> T) -> T {
         if DispatchQueue.getSpecific(key: sessionQueueKey) != nil { return body() }
         return sessionQueue.sync(execute: body)
+    }
+
+    private func onSessionQueueAsync(_ body: @escaping () -> Void) {
+        if DispatchQueue.getSpecific(key: sessionQueueKey) != nil {
+            body()
+        } else {
+            sessionQueue.async(execute: body)
+        }
     }
 
     private func withLock<T>(_ body: () -> T) -> T {
@@ -457,7 +517,8 @@ public final class SessionEngine: SessionControlling {
             guard let self else { return }
             self.onSessionQueue {
                 self.withLock { self._isSpeaking = true }
-                self.platform.setMicrophoneGateMuted(true)
+                let gateMuted = self.withLock { !self.voiceProcessingAECEnabled }
+                self.platform.setMicrophoneGateMuted(gateMuted)
                 self.transport.send(.ttsState(playing: true))
                 let txt = self.withLock { self._currentSpeakingText }
                 self.callbacks.onState("speaking", txt)
@@ -476,14 +537,92 @@ public final class SessionEngine: SessionControlling {
     // MARK: - Local ASR handling (sessionQueue)
 
     private func handlePartial(_ text: String) {
-        guard !text.isEmpty else { return }
-        let shouldAbort = withLock { _sessionActive && (_isSpeaking || _pendingBatches > 0) }
-        if shouldAbort && TextProcessing.isAbortPhrase(text) {
-            triggerStopOnQueue()
+        handleRealtimePartialOnQueue(text)
+    }
+
+    private func installRealtimeHooks() {
+        if withLock({ _realtimeHooksInstalled }) { return }
+        withLock { _realtimeHooksInstalled = true }
+        platform.setRealtimeHooks(
+            onPartialText: { [weak self] text in
+                guard let self else { return }
+                self.onSessionQueueAsync { self.handleRealtimePartialOnQueue(text) }
+            },
+            onVoiceLevel: { [weak self] level in
+                guard let self else { return }
+                self.onSessionQueueAsync { self.handleVoiceLevelOnQueue(level) }
+            }
+        )
+    }
+
+    private func handleRealtimePartialOnQueue(_ rawText: String) {
+        let text = DuplexGatekeeper.normalized(rawText)
+        guard withLock({ _sessionActive }) else {
+            if text.isEmpty { callbacks.onLiveTranscript("") }
+            return
+        }
+        guard !text.isEmpty else {
+            callbacks.onLiveTranscript("")
+            return
+        }
+
+        callbacks.onLiveTranscript(text)
+
+        let nowUp = ProcessInfo.processInfo.systemUptime
+        let snap = withLock { (_isSpeaking, _pendingBatches > 0, voiceProcessingAECEnabled, _lastPartialInterruptText, _lastPartialInterruptUptime) }
+        let isSpeaking = snap.0
+        let isExecuting = snap.1
+        let aecPlayback = isSpeaking && snap.2
+        // After local early-stop, speaking/exec flags are already cleared; keep tracking follow-up
+        // partials of the same utterance so the full stop intent is stashed and cooldown is respected.
+        let inEarlyStopGrace = !snap.3.isEmpty && (nowUp - snap.4 <= DuplexGatekeeper.interruptDedupWindow)
+
+        if isSpeaking || isExecuting || inEarlyStopGrace {
+            if DuplexGatekeeper.isInterruptIntent(text) {
+                triggerPartialEarlyStopOnQueue(text)
+            } else if aecPlayback && !inEarlyStopGrace {
+                // Under AEC playback, non-interrupt partials are residual echo: do not uplink to gateway.
+                return
+            }
+        }
+
+        if duplexGatekeeper.shouldSendLocalPartial(text: text, now: nowUp) {
+            transport.send(.localPartial(text: text))
         }
     }
 
+    private func handleVoiceLevelOnQueue(_ level: Float) {
+        guard withLock({ _sessionActive && _started }) else { return }
+        guard duplexGatekeeper.shouldForwardVoiceLevel(now: ProcessInfo.processInfo.systemUptime) else { return }
+        callbacks.onVoiceLevel(max(0, min(1, level)))
+    }
+
+    private func triggerPartialEarlyStopOnQueue(_ text: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        withLock {
+            _lastPartialInterruptText = text
+            _lastPartialInterruptUptime = now
+        }
+        guard duplexGatekeeper.shouldTriggerEarlyStop(now: now) else { return }
+        performLocalInterruptOnQueue()
+    }
+
+    private func performLocalInterruptOnQueue() {
+        withLock {
+            _abortFlag = true
+            _abortGeneration += 1
+            _isSpeaking = false
+            _pendingApproval = false
+        }
+        platform.stopSpeaking()
+        platform.setMicrophoneGateMuted(false)
+        callbacks.onApprovalClosed()
+        transport.send(.manualBargeIn)
+        callbacks.onState("interrupted", "已打断")
+    }
+
     private func handleTranscript(_ info: EdgeTranscriptInfo) {
+        defer { callbacks.onLiveTranscript("") }
         let snap = withLock { (_settings, _sessionActive) }
         guard snap.1 else { return }
         let currentSettings = snap.0
@@ -513,7 +652,28 @@ public final class SessionEngine: SessionControlling {
             vp.stashCandidate(uttId: uttId, embedding: info.embedding)
         }
 
-        let busySpeakingOrExec = withLock { _isSpeaking || _pendingBatches > 0 }
+        // Final tail of an utterance that already triggered local partial early-stop.
+        let recentInterrupt: (String, TimeInterval) = withLock { (_lastPartialInterruptText, _lastPartialInterruptUptime) }
+        if !recentInterrupt.0.isEmpty, ProcessInfo.processInfo.systemUptime - recentInterrupt.1 <= DuplexGatekeeper.interruptDedupWindow {
+            if text == recentInterrupt.0 || recentInterrupt.0.hasPrefix(text) {
+                return
+            }
+            // Final carries extra instruction beyond the partial stop intent: allow new work.
+            withLock { _abortFlag = false }
+        }
+
+        let speechExecSnap = withLock { (_isSpeaking, _pendingBatches > 0, voiceProcessingAECEnabled) }
+        if speechExecSnap.0 && speechExecSnap.2 {
+            // AEC playback with open mic: only explicit interrupt intent stops playback; rest is echo.
+            if DuplexGatekeeper.shouldInterruptDuringPlayback(text: text, voiceprintPass: true) {
+                performLocalInterruptOnQueue()
+            } else {
+                callbacks.onIgnored(text, "播报回声忽略")
+            }
+            return
+        }
+
+        let busySpeakingOrExec = speechExecSnap.0 || speechExecSnap.1
         if busySpeakingOrExec && TextProcessing.isAbortPhrase(text) {
             triggerStopOnQueue()
             return
@@ -658,6 +818,7 @@ public final class SessionEngine: SessionControlling {
             }
             platform.stopSpeaking()
             platform.setMicrophoneGateMuted(false)
+            callbacks.onLiveTranscript("")
             callbacks.onApprovalClosed()
             callbacks.onState("interrupted", "已中断")
 

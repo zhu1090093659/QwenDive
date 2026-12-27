@@ -131,6 +131,7 @@ public enum OutgoingMessage {
     case ttsState(playing: Bool)
     case manualBargeIn
     case textInput(text: String)
+    case localPartial(text: String)
     case approvalDecision(approved: Bool)
 
     public func jsonObject() -> [String: Any] {
@@ -179,6 +180,8 @@ public enum OutgoingMessage {
             return ["type": "manual_barge_in"]
         case .textInput(let text):
             return ["type": "text_input", "text": text]
+        case .localPartial(let text):
+            return ["type": "local_partial", "text": text]
         case .approvalDecision(let approved):
             return ["type": "approval_decision", "approved": approved]
         }

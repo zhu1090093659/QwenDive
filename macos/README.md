@@ -105,3 +105,13 @@ open /Users/zcl/code/work/QwenDive/macos/build/QwenDive.app
 - 中文 URL 直达（`PlatformPureHelpers.swift` / `ActionPerformer.swift`）：`open_app` 遇到含中文或空格的 http(s) URL 时，先保留 `:/?&=%+#` 等结构字符做百分号编码，再用 `NSWorkspace.shared.open` 打开并以 `/usr/bin/open` 兜底。
 - 网关规划提速与搜索准确性（`server/gateway.py`）：Mac 提示词要求 FAST 单步任务只输出必需字段（`addressed/done/sensitive/speak/actions`），搜索合并为单次 `type(clear:true, press_enter:true)` 原子批处理，严禁把 `UIA_CONTROLS` / 截图中的默认推荐词、占位提示当作 `text`；`max_tokens` fast 由 360 降到 220、plan 由 580 降到 480；修复省略 `plan` 时旧 `goal_plan` 账本误压 `done` 的守卫缺陷，并收紧 `_is_compound_goal` 对单目标搜索（含「再见」「并蒂莲」等词）的误判。
 - 碎片语音门控（`server/voice_pipeline.py`）：`fast_addressee_screen` 在 smart 非追问、非通话场景下忽略去标点不超过 7 字且无动作/交互信号词的纯名词短语碎片（如「我的谷歌浏览器。」），不误伤停止/确认/取消/打开浏览器/回到首页等短指令与追问场景。
+
+## 刘海灵动岛与全双工交互（2026-12-27 更新）
+
+- **刘海灵动岛**：平时紧凑态完全融入物理刘海（黑块内缩在摄像头孔区域内），仅刘海下巴下有一颗 4.5pt 呼吸状态灯（灰蓝休眠 / 青蓝聆听 / 橙执行中），不遮挡网页。鼠标悬停 0.18s 或单击即展开交互卡片（带输入框与 SF Symbol 图标按钮）；语音唤醒时显示随真实麦克风电平跳动的声波与实时流式转写文字。菜单栏「刘海灵动岛模式」可一键切回普通悬浮胶囊。
+- **边说边出字**：本地新增 sherpa-onnx 流式 Zipformer 中英双语 int8 模型（位于 `~/.qwendive/models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20/`），实时出 partial 字幕；整句结束后仍由 SenseVoice-Small 精修文本并提取 CAM++ 声纹向量，保证发送给大脑的最终识别准确率。
+- **随时插话打断（Partial 抢占）**：客户端将流式 partial 以约 180ms 节流通过 `local_partial` 上行（不传音频、不额外调 LLM）。
+  - 说「停一下 / 别动 / 暂停」：客户端本地立即停物理动作与播报（无需等网络往返），同时网关下发 `barge_in(partial_stop)` 双保险。
+  - 在模型正在思考规划时改主意（如「不是，改成搜…」）：客户端上行 partial 触发网关「软抢占」，网关立刻关闭正在生成的 Strata HTTP 连接（Strata 的 0.5s 断连监听会立即取消解码释放单并发槽），随后 2 秒内到达的最终精确转写直接开启新一轮规划，不再把旧错误动作执行出来。
+- **流式紧凑规划（绕开整段缓冲）**：Mac 客户端的规划请求默认启用流式紧凑 JSON（`QWENDIVE_STREAM_PLAN=1`），不传 `response_format` 走 Strata 原生逐 token SSE，网关用括号配对提取器在 JSON 闭合瞬间立即解析并关闭流（实测完整规划比原 `json_schema` 全缓冲快约 40%）。流式异常时自动回退一次 `json_schema`。如需一键关闭，在 local1 `/home/zcl/apps/qwendive/.env` 设 `QWENDIVE_STREAM_PLAN=0` 后 `systemctl --user restart qwendive-gateway.service`。
+- **语音播报 AEC 双工（默认开启语音播报时启用）**：在菜单栏打开「语音播报」会自动开启 macOS 系统 VoiceProcessingIO 回声消除（AEC）并重启收音管线，播报时不再硬锁麦克风；为防回声自激，播报中只对明确打断词（如「停一下」「不是，换一个」）停嘴打断，旁人声音和纯语气噪声不打断。开启后实际外放消回声效果与听感受环境音箱音量影响，请自行试听确认。

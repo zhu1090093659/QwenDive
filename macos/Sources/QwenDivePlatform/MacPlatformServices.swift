@@ -11,7 +11,7 @@ public final class MacPlatformServices: PlatformServices {
     private let modelsDir: String
     private let ttsVoice: String
     private let voiceEngine: OnDeviceVoiceEngine
-    private let micListener: MicrophoneListener
+    private let micListener: StreamingDuplexListener
     private let speaker = SpeechSpeaker()
     private let hotkeyMonitor = HotkeyMonitor()
     private let performer = PhysicalActionPerformer()
@@ -28,7 +28,7 @@ public final class MacPlatformServices: PlatformServices {
         self.modelsDir = expanded
         self.ttsVoice = ttsVoice
         self.voiceEngine = OnDeviceVoiceEngine(modelsDir: expanded)
-        self.micListener = MicrophoneListener(voiceEngine: voiceEngine)
+        self.micListener = StreamingDuplexListener(voiceEngine: voiceEngine, modelsDir: expanded)
         // Models load lazily on voiceEngine.serialQueue at first startListening or voiceprint request.
     }
 
@@ -113,6 +113,18 @@ public final class MacPlatformServices: PlatformServices {
 
     public func setMicrophoneGateMuted(_ muted: Bool) {
         micListener.setMicrophoneGateMuted(muted)
+    }
+
+    public func setRealtimeHooks(onPartialText: @escaping (String) -> Void, onVoiceLevel: @escaping (Float) -> Void) {
+        micListener.setRealtimeHooks(onPartialText: onPartialText, onVoiceLevel: onVoiceLevel)
+    }
+
+    public func setVoiceProcessingEnabled(_ enabled: Bool) {
+        micListener.setVoiceProcessingEnabled(enabled)
+    }
+
+    internal var isVoiceProcessingEnabledForTesting: Bool {
+        return micListener.isVoiceProcessingEnabledForTesting()
     }
 
     // MARK: TTS
